@@ -1,0 +1,362 @@
+from langgraph.graph import StateGraph,START,END,add_messages
+from langchain_core.messages import BaseMessage,SystemMessage,HumanMessage,AIMessage,AIMessageChunk
+from langgraph.checkpoint.memory import InMemorySaver
+from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator
+from tools import query_db,yolo_search,spatial_description
+from langchain_google_genai import ChatGoogleGenerativeAI
+from pydantic import BaseModel,Field
+from logging_config import log_event
+import asyncio
+
+
+class AgentState(TypedDict):
+    domain : str
+    components_identified : List[Dict[str,Any]]
+    spatial_description : str
+    conversation : Annotated[List[BaseMessage],add_messages]
+    db_lookup_results : str
+    confidence_score :  float
+    metadata: Dict[str, Any]
+    interaction_summary : str
+    gatekeeper_reason : str
+    resolved: bool
+    model_no : str
+    optimised_query : str
+
+'''class DiagnosticOutput(BaseModel):
+    user_response: str = Field(
+        description="The markdown-formatted, clear troubleshooting steps or answers sent to the client frontend."
+    )
+    updated_summary: str = Field(
+        description="An updated, concise running history log of what has been observed, tried, and discussed during the session so far."
+    )'''
+
+class GatekeeperOutput(BaseModel):
+    confidence_score: float = Field(
+        description=(
+            "An evaluation score between 0.0 and 1.0.\n"
+            "- 1.0: Explicit confirmation that the problem has been resolved, fixed, or is working now.\n"
+            "- >= 0.75: The input query and visual components align with troubleshooting the active domain track.\n"
+            "- < 0.75: It is a domain mismatch, blurry image, or completely irrelevant chat."
+        ),
+        ge=0.0,
+        le=1.0
+    )
+    reasoning: str = Field(
+        description="A concise sentence explaining why this specific validation score was assigned."
+    )
+    model_no: str = Field(
+        description=(
+            "Must be 'universal' if machine details are vague or missing. "
+            "If explicit, extract using the rigid lowercased format: `<brand_name>_<model_variant>`. "
+            "Examples: 'lenovo_loq_15', 'asus_rog_strix'."
+        ),
+        default="universal"
+    )
+API_KEY = ''
+llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite",temperature =0.0 ,api_key=API_KEY)
+'''
+[ START ] ──> setup_node (Runs YOLO pre-processing)
+                 │
+                 ▼
+          gatekeeper_node (Assigns confidence_score)
+                 │
+        🚀 [ CONDITIONAL EDGE ]
+          ├── (Score < 0.75)  ──► clarifier_node ──┐
+          └── (Score >= 0.75) ──► tools_engine  ───┼──► diagnoser_node ──► [ END ]
+'''
+
+async def setup_node(state : AgentState) -> Dict[str,Any]:
+    '''Inital Setup'''
+    log_event( "node_enter", node="setup_node")
+    img_path = state['metadata']['uploaded_img_path']
+    print((img_path))
+    if img_path:
+        detected = yolo_search(state['domain'],img_path)
+        spatial_data = spatial_description(detected)
+        print(spatial_data)
+        print(detected)
+        return {'components_identified':detected,'spatial_description' : spatial_data}
+
+    return {'components_identified':[],'spatial_description' : ''}
+
+async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
+    '''Gatekeeper node finds confidence score'''
+    gatekeeper_llm = llm.with_structured_output(GatekeeperOutput)
+
+    user_msgs = [m.content for m in state["conversation"] if isinstance(m, HumanMessage)]
+    last_query = user_msgs[-1] if user_msgs else "No explicit text reported."
+    
+    # Grab our rolling memory log to prevent token drift while maintaining full context
+    past_summary = state.get("interaction_summary") or "No previous context recorded."
+    
+    # 3. Formulate the dynamic cascading system prompt
+    system_instruction = f"""
+    You are an automated triage gatekeeper for a physical hardware diagnostic system.
+    Your objective is to evaluate whether the current user inquiry and computer-vision elements match the active operational domain track, detect issue resolution, and extract hardware identifiers.
+    
+    [SYSTEM TARGET BOUNDARY]
+    Active Operational Domain: {state['domain']}
+    
+    [PREVIOUS CONVERSATION PROFILE SUMMARY]
+    {past_summary.strip() if past_summary and past_summary.strip() else "[NO HISTORICAL DATA: This is the beginning of the diagnostic interaction or history is blank]"}
+    
+    [NEW INPUT SIGNALS CURRENT TURN]
+    Latest User Inquiry: "{last_query}"
+    Fresh YOLO Detections: {state['components_identified']}
+    Spatial Configuration: "{state['spatial_description']}"
+    
+    [HARDWARE IDENTIFIER EXTRACTION RULES - CRITICAL]
+    - Scan the entire conversation context (both the [PREVIOUS CONVERSATION PROFILE SUMMARY] and the [NEW INPUT SIGNALS CURRENT TURN]) for any explicit mention of a hardware brand, laptop line, or component signature.
+    - If found, you MUST extract it and update the `model_no` output key.
+    - Convert the extraction into a strict, lowercase alphanumeric snake_case string following this pattern: `<brand_name>_<model_variant>`
+      * Examples: "Lenovo LOQ 15" -> "lenovo_loq_15", "Asus ROG Strix" -> "asus_rog_strix", "HP Victus 16" -> "hp_victus_16".
+    - If no distinct brand name or model configuration is present anywhere in the session history, default the `model_no` key to exactly: "universal".
+    
+    [EVALUATION RULES]
+    - **Resolution Detected (Score = 1.0):** If the user explicitly confirms that their hardware issue is resolved, fixed, or working now (e.g., "that fixed it!", "it works now", "solved", "the light turned green"), you MUST bypass normal routing scoring and assign a confidence_score of EXACTLY 1.0.
+    - **Active Troubleshooting (Score >= 0.75):** If the issue is not yet resolved, but the user query or computer-vision inputs naturally align with troubleshooting the active hardware domain track, assign a score >= 0.75.
+    - **Ambiguous / Out-of-Bounds (Score < 0.75):** Assign a score < 0.75 if the user input is vague, irrelevant, represents a domain mismatch, or if image features are uninterpretable.
+    """
+    try:
+        messages = [
+            SystemMessage(content=system_instruction),
+            HumanMessage(content="Evaluate the current conversation turn alignment.")
+        ]
+        
+        assessment : GatekeeperOutput = cast(GatekeeperOutput,await gatekeeper_llm.ainvoke(messages))
+        print(f"   [Gemini Result] Score: {assessment.confidence_score} | Reason: {assessment.reasoning}")
+        
+        return {
+            "confidence_score": assessment.confidence_score,
+            "gatekeeper_reason": assessment.reasoning,
+            "model_no": assessment.model_no
+        }
+        
+    except Exception as e:
+        log_event('error',error = e)
+        print(f"  ❌ [Gatekeeper Error] Structural extraction fallback triggered: {e}")
+        return {
+                "confidence_score": 0.0, 
+                "gatekeeper_reason": "LLM extraction exception occurred.", 
+                "model_no": "universal"
+            }
+
+async def clarifier_node(state : AgentState) -> Dict[str,Any]:
+    '''Asks the user for further clarification'''
+
+    log_event('node_enter',node = "clarification_node")
+    
+    rejection_reason = state.get("gatekeeper_reason") or "The query parameters fell outside the operational domain boundary."
+    interaction_summary = state.get("interaction_summary") or "No prior troubleshooting history recorded for this session."
+    msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
+    last_query = msgs[-1].content if msgs else 'No explicit text reported'
+    system_prompt = f"""
+    You are an expert triage assistant for an RO filtration troubleshooting system.
+    
+    CONTEXT TELEMETRY:
+    1. Historical Session Summary: "{interaction_summary}"
+    2. Current Information Gap: "{rejection_reason}"
+    
+    Your task is to analyze the gap in the context of what has already occurred in the session, and formulate a single, direct, conversational follow-up question.
+    
+    CRITICAL RULES:
+    - Do not repeat questions or assume details that conflict with the Historical Session Summary.
+    - Do not include pleasantries or apologies.
+    - Do not offer solutions yet; focus strictly on gathering the missing detail specified in the Information Gap.
+    """
+    response = await llm.ainvoke([SystemMessage(content=system_prompt),HumanMessage(content=f"User's newest message: {last_query}")])
+    clarification_message = response.content
+    return {
+        "conversation": [AIMessage(content=clarification_message)]
+    }
+
+async def rewrite_query_node(state : AgentState) -> Dict[str,Any]:
+    '''
+    Rewrites Query, performs DB Lookup
+    '''
+    msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
+    last_query = msgs[-1].content if msgs else 'No explicit text reported'
+
+    system_prompt= f"""
+    You are a highly specialized technical search optimization engine for a physical hardware diagnostics platform.
+    Your task is to rewrite the incoming user conversation history and computer-vision signals into a single, high-density keyword search string optimized for a vector database similarity lookup.
+
+    [ACTIVE OPERATIONAL TARGET DOMAIN]
+    {state['domain']}
+
+    [CURRENT VISUAL INPUT SIGNALS]
+    - Verified YOLO Components Detected: {state['components_identified']}
+    - Spatial Layout Analysis: "{state['spatial_description']}"
+
+    [TROUBLESHOOTING HISTORY SUMMARY]
+    - {state.get('interaction_summary','No prior history')}
+
+    [CONVERSATION RUNNING PROFILE]
+    - Latest User Complaint: "{last_query}"
+
+    [REWRITING STRATEGY & RULES]
+    1. DO NOT return full sentences, conversational filler, or explanations. Return ONLY raw search tokens.
+    2. Combine the core visible hardware component names with the explicit symptoms described by the user.
+    3. CRITICAL: Deduce and append 2 to 3 hidden, unseeable engineering components or underlying systemic issues that traditionally cause these exact symptoms (e.g., if symptoms are power-related, include internal rails, capacitors, or firmware limits).
+    4. Output all terms separated by clean spaces in a single flat line.
+
+    [OUTPUT FORMAT EXAMPLE]
+    desktop_pc ram_slot motherboard blank_screen post_failure clear_cmos bios_update volt_rail
+    """
+    response = await llm.ainvoke([SystemMessage(content=system_prompt), HumanMessage(content="Generate the optimized target database keyword search token array string now.") ])
+    db_query : str  = cast(str,response.content)
+    docs = query_db(state['domain'],db_query)
+    return {'db_lookup_results': docs, 'optimised_query' : db_query}
+
+
+async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
+    '''Uses info to diagnose '''
+    log_event('node_enter',node = "diagnoser_node")
+
+
+    user_msgs = [msg.content for msg in state['conversation'] if isinstance(msg,HumanMessage)]
+    last_query = user_msgs[-1] if user_msgs else "No explicit text reported."
+    full_response = ''
+    sys_prompt= f"""
+    You are the Core Diagnostics Engineering Reasoner of an advanced full-stack multimodal triage platform.
+    Your objective is to ingest real-time computer-vision telemetry, historical session summary footprints, and hybrid vector database context matches to generate structured troubleshooting instructions.
+
+    [ACTIVE OPERATIONAL TARGET DOMAIN]
+    - Track: {state['domain']}
+    - Profile Variant: {state.get('model_no', 'universal')}
+
+    [CURRENT REAL-TIME TELEMETRY]
+    - Verified YOLO Components Present: {state.get('components_identified', [])}
+    - Spatial Layout Analysis: "{state.get('spatial_description', 'N/A')}"
+    - Latest User Input: "{last_query}"
+
+    [RUNNING SESSION HISTORY LOG]
+    - {state.get('interaction_summary', 'No previous history recorded.')}
+
+    [MATCHED HYBRID VECTOR KNOWLEDGE BASE CHUNKS]
+    {state.get('db_lookup_results', 'No relevant information')}
+
+    [INSTRUCTIONS FOR RESPONSE]
+    1. Formulate the response in highly structured, scannable Markdown formatting using bullet points, short bold headings, and distinct steps.
+    2. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
+    3. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
+    4. If the active domain is "home_ro_triage", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly.
+    """
+    full_response=""
+    try:
+        #async for chunk in llm.astream([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")]):
+            #full_response+=content_to_text(chunk.content)
+        full_response = await llm.ainvoke([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")])
+
+        return {
+                "conversation": [
+                    AIMessage(content=full_response.content)
+                ]
+            }
+    except Exception as e:
+        log_event('error', error=f"Heavy LLM Stream Failed: {str(e)}")
+        return {'conversation' : [AIMessage(content='The diagnostic engine experienced a connection timeout. Please try again.')]}
+
+async def summariser_node(state : AgentState) -> Dict[str,Any]:
+    '''Runs sequentially after the stream finishes to compile histories'''
+    log_event('node_enter', node="summarizer_node")
+    #print(state['conversation'])
+
+    
+    messages = state.get("conversation", [])
+    ai_messages = [m for m in messages if isinstance(m, AIMessage)]
+
+    if ai_messages:
+        full_response = ai_messages[-1].content
+
+        if isinstance(full_response, list):
+            full_response = "".join(
+                block.get("text", "")
+                for block in full_response
+                if isinstance(block, dict)
+            )
+    else:
+        full_response = "No output generated."
+
+
+    if "connection timeout" in full_response.lower():
+        log_event('info', message="Skipping summary update due to node exception fallback.")
+        return {'interaction_summary': state.get('interaction_summary', 'No previous history recorded.')}
+    user_msgs = [msg.content for msg in messages if isinstance(msg, HumanMessage)]
+    last_query = user_msgs[-1] if user_msgs else "No explicit text reported."
+    summary_prompt = f"""
+        Review the following previous interaction summary and the current interaction turn. 
+        Append the events of this current turn (user's complaint, visible components, diagnostic direction).
+        
+        [PREVIOUS SUMMARY]
+        {state.get('interaction_summary', 'No previous history recorded.')}
+        
+        [CURRENT INTERACTION]
+        User Query: {last_query}
+        AI Diagnostic Output: {full_response}
+        
+        INSTRUCTIONS:
+        1. Compress the entire combined history into a single, flat, high-density running narrative string (maximum 2 to 3 sentences).
+        2. Do not use markdown syntax or conversational filler.
+        3. Example format: "Session started with user reporting low pure water output. YOLO identified sediment filter layout. Current turn: User reported high TDS levels; database lookup performed for RO membrane scaling and manual flush protocols suggested."
+        """
+    try :
+        summary = await llm.ainvoke([SystemMessage(content=summary_prompt),HumanMessage(content=" Compress the entire combined history into a single, flat, high-density running narrative string")])
+        updated_summary = content_to_text(summary.content)
+    except Exception as e:
+        log_event('error',error = str(e))
+        log_event('error', error=f"Background Summary Generation Failed: {str(e)}")
+        updated_summary = state.get('interaction_summary', 'No previous history recorded.')
+    return {'interaction_summary': updated_summary}
+
+async def db_staging_node(state : AgentState) -> Dict[str,Any]:
+    '''Stages Resolved Diagnostics to the DB for review'''
+    return {}
+
+def router(state : AgentState) -> str:
+    '''
+    Conditional Edge for more clarifaction or proceed to tools use
+    '''
+    if state['confidence_score'] < 0.75:
+        return 'to_clarifier_node'
+    elif state['confidence_score'] == 1.0:
+        return 'to_staging_node'
+    else:
+        return 'rewrite_query'
+
+def content_to_text(content) ->str:
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict)
+        )
+
+    return str(content)
+
+
+
+
+graph = StateGraph(AgentState)
+graph.add_node('setup',setup_node)
+graph.add_node('gatekeeper',gatekeeper_node)
+graph.add_node('clarifier',clarifier_node)
+graph.add_node('rewrite_query',rewrite_query_node)
+graph.add_node('diagnoser',diagnoser_node)
+graph.add_node('summariser',summariser_node)
+graph.add_node('db_staging',db_staging_node)
+graph.add_edge(START,'setup')
+graph.add_edge('setup','gatekeeper')
+graph.add_conditional_edges('gatekeeper',router,{'to_clarifier_node':'clarifier','rewrite_query':'rewrite_query','to_staging_node':'db_staging'})
+graph.add_edge('clarifier',END)
+graph.add_edge('rewrite_query','diagnoser')
+graph.add_edge('db_staging',END)
+graph.add_conditional_edges('diagnoser',lambda state:'done',{'done':'summariser'})
+graph.add_edge('summariser',END)
+
+checkpointer = InMemorySaver()
+workflow = graph.compile(checkpointer=checkpointer)

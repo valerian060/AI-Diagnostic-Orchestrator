@@ -1,0 +1,81 @@
+{'type': 'event', 'method': 'messages', 'params': {'namespace': [], 'timestamp': 1781183551918, 'data': (AIMessage(content=[{'type': 'text', 'text': '### Diagnostic Protocol: Low Flow Resolution (Home RO System)\n\nThe reported "low flow" symptom indicates a restriction in the hydraulic pathway or a failure in the pressure-maintenance components. Follow these steps in order of operational priority.\n\n#### 1. Pre-Filter Integrity Check\n*   **Action:** Locate the 5-micron sediment filter housing.\n*   **Verification:** Depressurize the system and remove the sediment cartridge.\n*   **Indicator:** Inspect for heavy discoloration or physical clogging. If the cartridge is saturated with sediment, it is restricting feed-line pressure.\n*   **Requirement:** Ensure feed-line pressure is maintained at a minimum of **40 PSI**. If pressure is below this threshold, the system cannot force water through the membrane.\n\n#### 2. Membrane Scaling & Flush Procedure\n*   **Action:** Isolate the pressure storage tank by closing the tank valve.\n*   **Procedure:** Open the manual flush bypass valve (if equipped) or disconnect the waste-line flow restrictor temporarily.\n*   **Duration:** Allow the system to flush for **5–10 minutes**. This clears calcium carbonate scaling and organic fouling from the semi-permeable membrane surface.\n*   **Verification:** Re-engage the system and monitor the waste-line rejection ratio. If flow remains restricted after the flush, the membrane is likely fouled beyond recovery.\n\n#### 3. Pressure Storage Tank Assessment\n*   **Action:** Check the air-precharge pressure of the storage tank.\n*   **Procedure:** With the tank empty of water, use a tire pressure gauge on the Schrader valve.\n*   **Requirement:** The tank should typically read **7–10 PSI** when empty. \n*   **Failure Mode:** If the tank is heavy but water flow is weak, the internal bladder may be ruptured or the air pressure is insufficient to push water through the faucet.\n\n#### 4. Component Replacement Criteria\n*   **Sediment Filter:** Replace if visual inspection shows significant particulate loading.\n*   **RO Membrane:** If TDS levels remain high or flow rate does not improve after the 10-minute flush, the membrane has reached its end-of-life and requires replacement.\n*   **Flow Restrictor:** If the waste-line flow is non-existent, the flow restrictor may be physically blocked; inspect and clear or replace.'
+, 'index': 0,
+ 'extras': {'signature': 'EjQKMgEMOdbHt6ls0kuaZwhTPDPe3xJtTK9I+OoEdlVDoC+z2raOZIIOWy7q/r0RLaOk0iWZ'}}],
+  additional_kwargs={}, response_metadata={}, id='c493de9a-7484-4a5b-8cfe-d81fb4d25d2f', tool_calls=[], invalid_tool_calls=[]),
+   {'thread_id': '1121212w1323133121',
+    'ls_integration': 'langgraph', 'langgraph_step': 4, 'langgraph_node': 'diagnoser', 'langgraph_triggers': ('branch:to:diagnoser',), 
+    'langgraph_path': ('__pregel_pull', 'diagnoser'), 'langgraph_checkpoint_ns': 'diagnoser:791008fd-7e0c-1886-4aaa-433f165da783'})}, 
+    'seq': 44}
+####################################################################################################
+{'type': 'event', 'method': 'values', 'params': {'namespace': [], 'timestamp': 1781183551918, 'data': {'domain': 'home_ro_triage', 'components_identified': [], 'spatial_description': '', 'conversation': [HumanMessage(content='low flow', additional_kwargs={}, response_metadata={}, id='ab31228c-fdf0-4bb2-a928-2b108cd2c2a2'), AIMessage(content=[{'type': 'text', 'text': '### Diagnostic Protocol: Low Flow Resolution (Home RO System)\n\nThe reported "low flow" symptom indicates a restriction in the hydraulic pathway or a failure in the pressure-maintenance components. Follow these steps in order of operational priority.\n\n#### 1. Pre-Filter Integrity Check\n*   **Action:** Locate the 5-micron sediment filter housing.\n*   **Verification:** Depressurize the system and remove the sediment cartridge.\n*   **Indicator:** Inspect for heavy discoloration or physical clogging. If the cartridge is saturated with sediment, it is restricting feed-line pressure.\n*   **Requirement:** Ensure feed-line pressure is maintained at a minimum of **40 PSI**. If pressure is below this threshold, the system cannot force water through the membrane.\n\n#### 2. Membrane Scaling & Flush Procedure\n*   **Action:** Isolate the pressure storage tank by closing the tank valve.\n*   **Procedure:** Open the manual flush bypass valve (if equipped) or disconnect the waste-line flow restrictor temporarily.\n*   **Duration:** Allow the system to flush for **5–10 minutes**. This clears calcium carbonate scaling and organic fouling from the semi-permeable membrane surface.\n*   **Verification:** Re-engage the system and monitor the waste-line rejection ratio. If flow remains restricted after the flush, the membrane is likely fouled beyond recovery.\n\n#### 3. Pressure Storage Tank Assessment\n*   **Action:** Check the air-precharge pressure of the storage tank.\n*   **Procedure:** With the tank empty of water, use a tire pressure gauge on the Schrader valve.\n*   **Requirement:** The tank should typically read **7–10 PSI** when empty. \n*   **Failure Mode:** If the tank is heavy but water flow is weak, the internal bladder may be ruptured or the air pressure is insufficient to push water through the faucet.\n\n#### 4. Component Replacement Criteria\n*   **Sediment Filter:** Replace if visual inspection shows significant particulate loading.\n*   **RO Membrane:** If TDS levels remain high or flow rate does not improve after the 10-minute flush, the membrane has reached its end-of-life and requires replacement.\n*   **Flow Restrictor:** If the waste-line flow is non-existent, the flow restrictor may be physically blocked; inspect and clear or replace.', 'index': 0, 'extras': {'signature': 'EjQKMgEMOdbHt6ls0kuaZwhTPDPe3xJtTK9I+OoEdlVDoC+z2raOZIIOWy7q/r0RLaOk0iWZ'}}], additional_kwargs={}, response_metadata={}, id='c493de9a-7484-4a5b-8cfe-d81fb4d25d2f', tool_calls=[], invalid_tool_calls=[])], 'db_lookup_results': '\n    "### Stage 1 & 2 Pre-Filter Maintenance Matrix\n- **Symptoms:** Drop in overall system line pressure, slow tank replenishment, audible pump vibrating.\n- **Root Cause:** High sediment density or organic particulate loading in the 5-micron sediment block.\n- **Corrective Protocol:** Depressurize the filter housing array, extract the sediment cartridge, and verify physical core discoloration. Ensure feed line pressure sits above 40 PSI before checking downstream components.\n\n---\n\n### RO Membrane Technical Specifications & Troubleshooting\n- **Symptoms:** High Total Dissolved Solids (TDS) in output water, low pure water flow rate, high waste-line rejection ratio.\n- **Root Cause:** Calcium carbonate scaling or organic fouling on the semi-permeable membrane surface.\n- **Corrective Protocol:** Isolate the pressure storage tank, open the manual flush bypass valve for 5–10 minutes to clear surface precipitates, and measure high-pressure line input vs waste-line ratio. If TDS reduction fails after flush, membrane replacement is required.\n    ', 'confidence_score': 0.85, 'metadata': {'uploaded_img_path': None}, 'gatekeeper_reason': "The user inquiry 'low flow' is a common diagnostic symptom for home reverse osmosis systems, aligning with the active operational domain.", 'model_no': 'universal', 'optimised_query': [{'type': 'text', 'text': 'reverse_osmosis_system low_flow permeate_pump_failure membrane_fouling check_valve_obstruction pre_filter_clogging hydraulic_pressure_drop', 'index': 0, 'extras': {'signature': 'EjQKMgEMOdbH+/5GsbhGa6v6zvZQpqRPjo1ydQo1T8Fp7CKqOAg2S7foZjWAJLaoR03EJhkv'}}]}, 'interrupts': ()}, 'seq': 45}
+####################################################################################################{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "clarification_node"}
+{"event": "node_enter", "node": "setup_node"}
+{"event": "node_enter", "node": "diagnoser_node"}
+{"event": "node_enter", "node": "summarizer_node"}
