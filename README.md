@@ -1,657 +1,287 @@
-# 🔧 AI Diagnostic Orchestrator
+# AI Diagnostic Orchestrator
 
-A sophisticated **LangGraph-based multi-agent diagnostic system** that combines computer vision, LLM reasoning, and vector database knowledge retrieval to provide intelligent hardware troubleshooting for RO filtration systems and other physical hardware domains.
+A multimodal, multi-domain diagnostic backend built with FastAPI, LangGraph, Gemini, Roboflow, and Qdrant. It combines text, YOLO-style component detections, optional Gemini image review, session memory, and hybrid dense/sparse knowledge retrieval to produce structured troubleshooting guidance.
 
----
+## Live Applications
 
-## 📋 Table of Contents
+- **Frontend:** [https://diag-frontend.vercel.app/](https://diag-frontend.vercel.app/)
+- **Backend API:** Deployed on Render
+- **Health check:** `GET /api/health`
+- **Deep health check:** `GET /api/health?deep=true`
 
-1. [System Overview](#system-overview)
-2. [Architecture & Agent Graph Flow](#architecture--agent-graph-flow)
-3. [State Management](#state-management)
-4. [Core Components](#core-components)
-5. [Node Descriptions](#node-descriptions)
-6. [Conditional Routing Logic](#conditional-routing-logic)
-7. [Design Rationale & Philosophy](#design-rationale--philosophy)
-8. [Setup & Installation](#setup--installation)
-9. [API Usage](#api-usage)
-10. [Future Enhancements](#future-enhancements)
+> The frontend is the recommended way to try the system. Use the live chat interface to submit text and optional hardware images.
 
----
+## Supported Diagnostic Domains
 
-## 🎯 System Overview
+The backend normalizes user-selected domains before workflow execution.
 
-**AI Diagnostic Orchestrator** is an end-to-end diagnostic platform that:
+- **Home reverse-osmosis systems** — RO components, pressure, flow, taste, odor, contamination, and maintenance
+- **PC parts** — component identification and hardware troubleshooting
 
-- **Accepts multimodal input**: Text queries + uploaded images of physical hardware
-- **Performs computer vision analysis**: Uses YOLO object detection to identify components
-- **Validates relevance**: Routes ambiguous queries for clarification via confidence scoring
-- **Retrieves domain knowledge**: Queries a vector database with optimized search terms
-- **Generates structured diagnostics**: Produces step-by-step troubleshooting instructions
-- **Maintains session memory**: Tracks conversation history and interaction summaries for continuity
+## Features
 
-**Primary Use Case**: RO (Reverse Osmosis) water filtration system diagnostics, with extensible support for other hardware domains.
+- Multi-turn diagnostic sessions with thread-based LangGraph memory
+- Uploaded-image handling with temporary server-side storage
+- Roboflow computer-vision component detection
+- Optional Gemini VLM image analysis for visual questions
+- Query confidence scoring and conditional workflow routing
+- Structured query rewriting for technical retrieval
+- Qdrant hybrid search using Gemini dense embeddings and BM25 sparse vectors
+- Server-Sent Events (SSE) token streaming
+- Domain-filtered knowledge lookup
+- Structured JSON logging
+- Simple and deep health checks
 
----
+## System Architecture
 
-## 🏗️ Architecture & Agent Graph Flow
-
-### Workflow Graph Diagram
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                        AI DIAGNOSTIC ORCHESTRATOR                            │
-│                          LangGraph Workflow                                  │
-└──────────────────────────────────────────────────────────────────────────────┘
-
-                                   [ START ]
-                                      │
-                                      ▼
-                            ┌──────────────────┐
-                            │   setup_node     │
-                            │ (YOLO CV + Image)│
-                            └────────┬─────────┘
-                                     │
-                                     ▼
-                        ┌─────────────────────────┐
-                        │  gatekeeper_node        │
-                        │ (Confidence Scoring)    │
-                        └────────┬────────────────┘
-                                 │
-                    ┌────────────┼────────────────┐
-                    │     CONDITIONAL ROUTING    │
-                    │                            │
-           ┌────────▼────────┐          ┌───────▼──────────┐
-           │ Score < 0.75    │          │ Score >= 0.75    │
-           │  & ≠ 1.0        │          │ & < 1.0          │
-           └────────┬────────┘          └───────┬──────────┘
-                    │                          │
-                    ▼                          ▼
-        ┌──────────────────────┐   ┌──────────────────────┐
-        │  clarifier_node      │   │ rewrite_query_node   │
-        │ (Ask for clarity)    │   │ (Optimize DB search) │
-        └─────────┬────────────┘   └─────────┬────────────┘
-                  │                          │
-                  │                          ▼
-                  │                ┌──────────────────────┐
-                  │                │  diagnoser_node      │
-                  │                │ (Generate solutions) │
-                  │                └─────────┬────────────┘
-                  │                          │
-                  │                          ▼
-                  │                ┌──────────────────────┐
-                  │                │ summariser_node      │
-                  │                │ (Update memory log)  │
-                  │                └─────────┬────────────┘
-                  │                          │
-        ┌─────────▼──────────┐              │
-        │     [ END ]        │◄─────────────┘
-        └────────────────────┘
-
-    ┌────────────────────────────────────────────────────────────┐
-    │  Alternative Path: Score == 1.0 (Issue Resolved)          │
-    │  gatekeeper → db_staging_node → [ END ]                   │
-    └────────────────────────────────────────────────────────────┘
+```text
+Vercel Frontend
+      |
+      | multipart POST /api/query
+      v
+FastAPI on Render
+      |
+      v
+LangGraph Workflow
+      |
+      +--> setup: save domain, inspect uploaded image
+      |
+      +--> gatekeeper: score relevance and request visual analysis when needed
+      |       |
+      |       +--> resolved --> END
+      |       |
+      |       +--> ambiguous --> clarifier --> summarizer --> END
+      |       |
+      |       +--> needs image review --> Gemini VLM
+      |
+      +--> rewrite: create sparse/dense retrieval signals
+      |
+      +--> Qdrant: hybrid RRF retrieval
+      |
+      +--> diagnoser: synthesize vision, history, and knowledge
+      |
+      +--> summarizer: maintain compact session context
+      |
+      v
+SSE token stream -> Frontend
 ```
 
-### Flow Execution Sequence
+## Workflow
 
-| Step | Node | Purpose | Outputs |
-|------|------|---------|---------|
-| 1 | **setup_node** | Extract visual telemetry from uploaded image using YOLO | `components_identified`, `spatial_description` |
-| 2 | **gatekeeper_node** | Score input relevance, extract hardware model, detect resolution | `confidence_score`, `gatekeeper_reason`, `model_no` |
-| 3 | **Router Decision** | Route based on confidence score | 3 paths: clarify, proceed, or stage |
-| 4a | **clarifier_node** *(if score < 0.75)* | Ask focused follow-up questions | Append clarification to conversation |
-| 4b | **rewrite_query_node** *(if 0.75 ≤ score < 1.0)* | Optimize query for vector DB lookup | `optimised_query`, `db_lookup_results` |
-| 5 | **diagnoser_node** | Synthesize all signals into structured troubleshooting steps | Append diagnostic response to conversation |
-| 6 | **summariser_node** | Compress session state into high-density narrative | Update `interaction_summary` |
-| 4c | **db_staging_node** *(if score == 1.0)* | Stage resolved diagnostics for archival | Empty node (stub for future DB persistence) |
+1. **Setup** — canonicalizes the domain and runs Roboflow detection when an image is uploaded.
+2. **Gatekeeper** — evaluates relevance, detects resolution, extracts a hardware model, and decides whether extra image reasoning is necessary.
+3. **Optional VLM review** — analyzes a relevant uploaded image with Gemini when the gatekeeper requests it.
+4. **Clarification** — asks a focused follow-up question for ambiguous or out-of-domain input.
+5. **Query rewriting** — produces technical keywords, target components, and a dense semantic query.
+6. **Knowledge retrieval** — searches a domain-filtered Qdrant collection with dense and sparse vectors and reciprocal-rank fusion.
+7. **Diagnosis** — combines the latest query, session summary, detection telemetry, optional VLM observations, and retrieved guidance.
+8. **Summarization** — compresses the interaction into a high-density session summary.
 
----
+## API
 
-## 🧠 State Management
+The live backend base URL is the Render deployment URL configured for this repository.
 
-### AgentState TypedDict
+### Health
 
-```python
-class AgentState(TypedDict):
-    domain: str                           # Operational domain (e.g., "home_ro_triage")
-    components_identified: List[Dict]     # YOLO detection results with confidence
-    spatial_description: str              # Spatial layout sequence of detected parts
-    conversation: Annotated[List, ...]    # Threaded message history (HumanMessage, AIMessage)
-    db_lookup_results: str                # Vector DB retrieval results (markdown chunks)
-    confidence_score: float               # Triage validation score [0.0, 1.0]
-    metadata: Dict[str, Any]              # Session metadata (e.g., uploaded_img_path)
-    interaction_summary: str              # High-density running history (updated each turn)
-    gatekeeper_reason: str                # Rationale for confidence score assignment
-    resolved: bool                        # Flag for issue resolution (deprecated)
-    model_no: str                         # Extracted hardware model (e.g., "lenovo_loq_15")
-    optimised_query: str                  # Rewritten DB search tokens
+```http
+GET /api/health
+GET /health
+GET /api/health?deep=true
 ```
 
-### State Lifecycle
+The deep check verifies the Qdrant connection and collection availability.
 
-| Phase | State Keys Modified | Rationale |
-|-------|-------------------|-----------|
-| **Initialization** | `domain`, `conversation`, `metadata` | User input + session setup |
-| **Setup** | `components_identified`, `spatial_description` | CV processing output |
-| **Gatekeeper** | `confidence_score`, `gatekeeper_reason`, `model_no` | Triage scoring |
-| **Clarification** | `conversation` | Append clarifier response |
-| **Query Rewriting** | `optimised_query`, `db_lookup_results` | DB context enrichment |
-| **Diagnosis** | `conversation` | Append diagnostic output |
-| **Summarization** | `interaction_summary` | Compress entire session |
+Example response:
 
-### Why This State Design?
-
-1. **Annotated Message Lists**: Uses LangGraph's `add_messages` reducer to automatically merge conversation updates without overwriting history
-2. **Separate Summaries**: `interaction_summary` acts as a rolling memory to prevent token drift in long conversations
-3. **Granular Metadata**: `metadata` isolates session-specific data (image paths, UUIDs) from core diagnostic state
-4. **Hardware Extraction**: `model_no` enables domain-aware routing and personalized troubleshooting
-5. **Vector DB Context**: `db_lookup_results` bridges LLM reasoning with knowledge retrieval
-
----
-
-## 🔧 Core Components
-
-### 1. **setup_node()**
-**Purpose**: Initialize session with computer vision preprocessing
-
-```python
-async def setup_node(state: AgentState) -> Dict[str, Any]:
-    img_path = state['metadata']['uploaded_img_path']
-    if img_path:
-        detected = yolo_search(state['domain'], img_path)      # YOLO detection
-        spatial_data = spatial_description(detected)            # Layout analysis
-        return {'components_identified': detected, 'spatial_description': spatial_data}
-    return {'components_identified': [], 'spatial_description': ''}
+```json
+{
+  "status": "ok",
+  "timestamp": "2026-12-05T15:31:06+00:00",
+  "collection": "home_ro_knowledge",
+  "checks": {
+    "workflow": "ok",
+    "gemini_configured": true,
+    "qdrant_configured": true
+  }
+}
 ```
 
-**Why Separate?**
-- Isolates computer vision logic from LLM reasoning
-- Allows image preprocessing to fail gracefully
-- Spatial description provides context for domain-specific reasoning
+### Diagnostic Query
 
----
-
-### 2. **gatekeeper_node()**
-**Purpose**: Validate input relevance, score confidence, extract hardware identifiers
-
-```python
-async def gatekeeper_node(state: AgentState) -> Dict[str, Any]:
-    # Structured output with Pydantic
-    gatekeeper_llm = llm.with_structured_output(GatekeeperOutput)
-    
-    # Score based on:
-    # 1.0  → Issue explicitly resolved
-    # 0.75 → Active troubleshooting in domain
-    # <0.75 → Ambiguous, out-of-bounds, or blurry image
+```http
+POST /api/query
+Content-Type: multipart/form-data
 ```
 
-**Scoring Rules**:
-| Score | Interpretation | Action |
-|-------|----------------|--------|
-| **1.0** | User confirmed fix ("it works now") | → db_staging_node |
-| **0.75–0.99** | Active troubleshooting aligned with domain | → rewrite_query_node |
-| **< 0.75** | Unclear intent, domain mismatch, or poor image quality | → clarifier_node |
+Form fields:
 
-**Why Confidence Scoring?**
-- Prevents wasted LLM compute on out-of-scope queries
-- Gracefully handles ambiguous user input
-- Enables decision tree routing without if-else chains
+| Field | Required | Description |
+|---|---:|---|
+| `query` | Yes | Natural-language question or troubleshooting symptom |
+| `domain` | Yes | Diagnostic domain, such as `home_ro` or `pc_parts` |
+| `uuid` | Yes | Stable session/thread identifier used for conversation continuity |
+| `image` | No | Optional hardware image |
 
----
-
-### 3. **clarifier_node()**
-**Purpose**: Ask focused follow-up questions when input is ambiguous
-
-```python
-async def clarifier_node(state: AgentState) -> Dict[str, Any]:
-    # Uses gatekeeper's rejection reason to formulate targeted question
-    system_prompt = f"""
-    You are an expert triage assistant...
-    Information Gap: "{rejection_reason}"
-    Do not repeat questions from {interaction_summary}
-    """
-    response = await llm.ainvoke([SystemMessage(...), HumanMessage(...)])
-    return {"conversation": [AIMessage(content=response.content)]}
-```
-
-**Why Separate from Diagnoser?**
-- Prevents premature diagnosis on incomplete information
-- Maintains conversational quality (no jumbled mixed outputs)
-- Reduces LLM token waste on unqualified queries
-
----
-
-### 4. **rewrite_query_node()**
-**Purpose**: Optimize user input into dense vector database search terms
-
-```python
-async def rewrite_query_node(state: AgentState) -> Dict[str, Any]:
-    system_prompt = f"""
-    Combine:
-    1. Visible YOLO components: {state['components_identified']}
-    2. User symptoms: "{last_query}"
-    3. Hidden systemic issues (deduce 2-3 underlying causes)
-    
-    Output: Raw search tokens (NO SENTENCES) separated by spaces
-    Example: "desktop_pc ram_slot motherboard blank_screen post_failure"
-    """
-    db_query = await llm.ainvoke([...])
-    docs = query_db(state['domain'], db_query)  # Vector DB lookup
-    return {'db_lookup_results': docs, 'optimised_query': db_query}
-```
-
-**Why Rewrite?**
-- User language is conversational ("my water filter is slow"); DB expects technical terms
-- LLM adds 2-3 *hidden* component failures that typically cause the symptom
-  - *Example*: User says "filter slow" → Rewriter adds "pressure_regulator_failure", "bypass_valve_stuck"
-- Significantly improves vector DB retrieval quality
-
----
-
-### 5. **diagnoser_node()**
-**Purpose**: Synthesize all signals (vision, text, DB context) into structured diagnostics
-
-```python
-async def diagnoser_node(state: AgentState) -> Dict[str, Any]:
-    system_prompt = f"""
-    Ingest:
-    - Real-time telemetry: {state['components_identified']} + spatial layout
-    - Historical context: {state['interaction_summary']}
-    - Vector DB chunks: {state['db_lookup_results']}
-    
-    Output Markdown with:
-    - Scannable bullet points
-    - Short bold headings
-    - Distinct numbered steps
-    - Direct, objective tone (NO conversational prefaces)
-    """
-    response = await llm.ainvoke([...])
-    return {"conversation": [AIMessage(content=response.content)]}
-```
-
-**Why Heavy LLM Reasoning Here?**
-- **Vision grounding**: References specific YOLO-detected components
-- **Memory alignment**: Ensures advice doesn't contradict prior attempts
-- **DB enrichment**: Grounds advice in domain knowledge
-- **Formatting discipline**: Markdown output ready for UI rendering
-
----
-
-### 6. **summariser_node()**
-**Purpose**: Compress entire session into a high-density running narrative
-
-```python
-async def summariser_node(state: AgentState) -> Dict[str, Any]:
-    summary_prompt = f"""
-    Previous: {state['interaction_summary']}
-    New: User said "{last_query}", AI responded with "{full_response}"
-    
-    Output: 2-3 sentence flat narrative (NO markdown, NO filler)
-    Example: "Session began with low RO output complaint. 
-             YOLO identified sediment/carbon filters. 
-             Turn 2: TDS spike detected; DB lookup suggested membrane fouling."
-    """
-    updated_summary = await llm.ainvoke([...])
-    return {'interaction_summary': updated_summary}
-```
-
-**Why Compression?**
-- Prevents token drift in long multi-turn conversations
-- Maintains full context in O(1) space
-- Allows faster re-contextualization on agent resumption
-
----
-
-### 7. **db_staging_node()**
-**Purpose**: Archive resolved diagnostics to database (stub for future persistence)
-
-```python
-async def db_staging_node(state: AgentState) -> Dict[str, Any]:
-    # Placeholder for future DB archival
-    # When implemented: Store diagnostic outputs, YOLO telemetry, model numbers
-    return {}
-```
-
----
-
-## 🚦 Conditional Routing Logic
-
-### Router Function
-
-```python
-def router(state: AgentState) -> str:
-    if state['confidence_score'] < 0.75:
-        return 'to_clarifier_node'
-    elif state['confidence_score'] == 1.0:
-        return 'to_staging_node'
-    else:
-        return 'rewrite_query'
-```
-
-### Decision Tree
-
-```
-                    gatekeeper_node outputs confidence_score
-                              │
-                    ┌─────────┼─────────┐
-                    │         │         │
-              < 0.75        0.75-0.99   == 1.0
-                    │         │         │
-                    ▼         ▼         ▼
-              clarifier   rewrite_    db_staging
-              (ambiguous)  query      (resolved)
-                    │      (proceed)   │
-                    │         │        │
-                    └─────┬───┴─┬──────┘
-                          │    │
-                    (both route to END separately)
-```
-
-### Why This Design?
-
-1. **Three-Way Split**: Avoids merging clarification requests with diagnoses
-2. **Resolution Detection**: Explicit 1.0 score enables workflow termination without unnecessary DB ops
-3. **Graceful Degradation**: If confidence < 0.75, ask for clarity rather than guessing
-
----
-
-## 🤔 Design Rationale & Philosophy
-
-### 1. **Separation of Concerns**
-Each node has a single responsibility:
-- **setup**: CV only
-- **gatekeeper**: Scoring + validation only
-- **clarifier**: Clarification only
-- **rewrite_query**: Search optimization only
-- **diagnoser**: Reasoning + synthesis only
-- **summariser**: Compression only
-
-**Benefit**: Easy to unit test, debug, and replace components.
-
----
-
-### 2. **Multimodal Fusion**
-The system intentionally combines three signal sources:
-1. **Computer Vision** (YOLO detections)
-2. **Text Reasoning** (LLM with structured output)
-3. **Knowledge Retrieval** (Vector DB context)
-
-**Why?**
-- Vision validates physical components (no hallucinated parts)
-- Text captures user intent and symptom language
-- DB provides empirical troubleshooting procedures
-
-**Example Flow**:
-```
-User Input:    "Filter looks clogged and pressure dropped"
-YOLO Output:   Detected sediment_filter + carbon_filter
-Gatekeeper:    Score 0.89 (clearly RO-aligned)
-Rewrite:       "sediment_filter clogged high_diff_pressure_drop bypass_valve_failure"
-DB Result:     "Symptoms: pressure drop → Root Cause: sediment buildup → Fix: depressurize & replace"
-Diagnosis:     Step 1: Turn off pump. Step 2: Open ball valve. Step 3: Replace cartridge.
-```
-
----
-
-### 3. **Structured Outputs (Pydantic)**
-Both `GatekeeperOutput` and potential future outputs use Pydantic `BaseModel`:
-
-```python
-class GatekeeperOutput(BaseModel):
-    confidence_score: float      # 0.0–1.0, validated
-    reasoning: str               # Why this score?
-    model_no: str                # Hardware identifier
-```
-
-**Why?**
-- LLM output validation at parse time (no downstream errors)
-- Type-safe routing decisions
-- Easy serialization for logging/auditing
-
----
-
-### 4. **Session Memory Pattern**
-`interaction_summary` is updated after *every* turn:
-- **Before**: Full conversation history grows unbounded → token costs explode
-- **After**: Compact summary + current turn → O(1) token overhead per turn
-
-**Mathematical Benefit**:
-```
-Token Cost without Summarization = (Turn_Tokens + Entire_History) × NumTurns
-Token Cost with Summarization    = (Turn_Tokens + Summary) × NumTurns
-                                 ≈ O(N) vs O(N²) growth
-```
-
----
-
-### 5. **Asyncio Throughout**
-All nodes are `async def` for:
-- **Concurrency**: Multiple user sessions in parallel
-- **Non-blocking**: FastAPI can handle streaming responses
-- **Future-ready**: Compatible with astream_events and real-time token streaming
-
----
-
-### 6. **Hardware Model Extraction**
-The gatekeeper extracts `model_no` (e.g., `"lenovo_loq_15"`) because:
-- **Personalization**: Different hardware lines have different failure modes
-- **Context enrichment**: Diagnoser can reference model-specific procedures
-- **Analytics**: Track which device types have recurring issues
-- **Graceful fallback**: Defaults to `"universal"` if no model detected
-
----
-
-### 7. **Confidence Scoring vs Binary Routing**
-Rather than simple pass/fail:
-
-| Approach | Pros | Cons |
-|----------|------|------|
-| **Binary** | Simple | Fails on edge cases |
-| **Confidence Score** | Handles ambiguity, enables debugging, extensible | Requires threshold tuning |
-
-This system uses **confidence scoring** because RO diagnostics are inherently uncertain:
-- Image might be blurry
-- User description might be incomplete
-- Multiple root causes might apply
-
----
-
-## 📦 Setup & Installation
-
-### Prerequisites
-- Python 3.10+
-- Virtual environment (recommended)
-
-### Installation Steps
+Example:
 
 ```bash
-# Clone repository
+curl -N -X POST "$RENDER_BACKEND_URL/api/query" \
+  -F "query=Water flow is low and the tank pressure feels weak" \
+  -F "domain=home_ro" \
+  -F "uuid=demo-session-123" \
+  -F "image=@filter-photo.jpg"
+```
+
+The response is streamed as Server-Sent Events:
+
+```text
+data: {"type":"token","node":"diagnoser","content":"**Check the inlet valve**"}
+
+data: {"type":"token","node":"diagnoser","content":" and confirm it is fully open."}
+
+data: {"type":"done"}
+```
+
+Clarification responses are streamed from the `clarifier` node.
+
+## Frontend Integration
+
+The deployed frontend is available at [https://diag-frontend.vercel.app/](https://diag-frontend.vercel.app/).
+
+A frontend integration should:
+
+1. Submit `query`, `domain`, `uuid`, and optional `image` as multipart form data.
+2. Keep the same `uuid` for each turn in a conversation.
+3. Consume `text/event-stream` responses and append token `content` values to the active message.
+4. Stop when an event with `"type":"done"` is received.
+5. Use `/api/health?deep=true` for a readiness-style status check.
+
+The backend allows cross-origin browser requests.
+
+## Local Development
+
+### Prerequisites
+
+- Python 3.10 or later
+- A Gemini API key
+- A Qdrant Cloud or local Qdrant endpoint
+- A Roboflow API key and domain model/workflow (required for image detection)
+
+### Setup
+
+```bash
 git clone https://github.com/valerian060/AI-Diagnostic-Orchestrator.git
 cd AI-Diagnostic-Orchestrator
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+python -m venv .venv
+source .venv/bin/activate
+# Windows: .venv\Scripts\activate
 
-# Install dependencies
 pip install -r requirements.txt
-
-# Set up Google Gemini API key
-export LANGCHAIN_API_KEY="your-api-key-here"  # Or set in agent.py line 56
+cp .env.example .env
+uvicorn app:app --reload
 ```
 
-### Key Dependencies
+Open `http://127.0.0.1:8000/docs` for interactive Swagger documentation.
 
-| Package | Version | Purpose |
-|---------|---------|---------|
-| **langgraph** | 1.2.1 | Workflow orchestration |
-| **langchain-core** | 1.4.0 | LLM abstractions |
-| **langchain-google-genai** | 4.2.3 | Gemini API integration |
-| **fastapi** | 0.136.3 | HTTP API server |
-| **pydantic** | 2.13.4 | Data validation |
+### Environment Variables
 
-### Configuration
+See [`.env.example`](.env.example) for the complete template.
 
-**In `agent.py` (line 56)**:
-```python
-API_KEY = 'your-google-generative-ai-api-key'
-llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite", temperature=0.0, api_key=API_KEY)
-```
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY` | Main LLM and dense embedding API key |
+| `GOOGLE_API_KEY` | Alternate Gemini API-key name |
+| `GEMINI_LLM_MODEL` | Gemini model used for workflow reasoning |
+| `GEMINI_VLM_API_KEY` | Optional Gemini API key for image review |
+| `GEMINI_VLM_MODEL` | Optional image-analysis model |
+| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model |
+| `EMBEDDING_DIM` | Dense embedding dimension |
+| `QDRANT_URL` | Qdrant Cloud or local endpoint |
+| `QDRANT_CLUSTER_ENDPOINT` | Alternate Qdrant endpoint name |
+| `QDRANT_API_KEY` | Qdrant authentication key |
+| `QDRANT_COLLECTION` | Knowledge collection name |
+| `ROBOFLOW_API_KEY` | Roboflow inference API key |
+| `ROBOFLOW_API_URL` | Roboflow inference endpoint |
+| `ROBOFLOW_RO_WORKSPACE` | Workspace for the RO workflow |
+| `ROBOFLOW_RO_WORKFLOW_ID` | RO workflow identifier |
+| `ROBOFLOW_PC_MODEL_ID` | PC-parts model identifier |
+| `SPARSE_MODEL` | FastEmbed sparse model, defaulting to `Qdrant/bm25` |
 
----
+## Render Deployment Notes
 
-## 🌐 API Usage
-
-### Endpoint
-
-```
-POST /api/query
-```
-
-### Request Format (Form Data)
-
-| Field | Type | Description |
-|-------|------|-------------|
-| **query** | `str` | User's natural language diagnostic question |
-| **domain** | `str` | Operational domain (e.g., `"home_ro_triage"`) |
-| **uuid** | `str` | Unique session identifier (for thread continuity) |
-| **image** | `File` (optional) | Uploaded image of hardware |
-
-### Example Request
+The FastAPI backend can be deployed directly with Uvicorn:
 
 ```bash
-curl -X POST http://localhost:8000/api/query \
-  -F "query=My RO filter is running slow and pressure is low" \
-  -F "domain=home_ro_triage" \
-  -F "uuid=session-12345" \
-  -F "image=@filter_photo.jpg"
+uvicorn app:app --host 0.0.0.0 --port $PORT
 ```
 
-### Response Format (Server-Sent Events)
+Configure the environment variables on Render rather than committing secrets. Set the build command to:
 
-```
-data: {"type": "token", "node": "diagnoser", "content": "**Step"}
-
-data: {"type": "token", "node": "diagnoser", "content": " 1:**"}
-
-data: {"type": "token", "node": "diagnoser", "content": " Turn off pump"}
-
-...
-
-data: {"type": "done"}
+```bash
+pip install -r requirements.txt
 ```
 
-### Example Response Rendering
+Recommended operational checks:
 
-```
-**Step 1: Turn off pump**
-- Isolate main power switch
-- Wait 30 seconds for pressure release
+- `/api/health` — basic process/configuration status
+- `/api/health?deep=true` — Qdrant connectivity and collection readiness
+- Keep required Gemini, Qdrant, and Roboflow credentials configured
+- Use a persistent or externally provisioned Qdrant service for knowledge data
 
-**Step 2: Depressurize filter housing**
-- Open ball valve counterclockwise
-- Listen for pressure relief hiss
+## Repository Layout
 
-**Step 3: Replace sediment cartridge**
-- Unscrew filter canister (left-hand threaded)
-- Insert new 5-micron blue cartridge
-```
+| File | Responsibility |
+|---|---|
+| `app.py` | FastAPI routes, CORS, upload handling, and SSE streaming |
+| `agent.py` | LangGraph state, nodes, routing, and LLM orchestration |
+| `settings.py` | Environment-backed singleton configuration |
+| `vision_service.py` | Roboflow workflow/model component detection |
+| `vlm_service.py` | Gemini optional image usability and evidence analysis |
+| `qdrant_service.py` | Gemini embeddings and Qdrant hybrid retrieval |
+| `db_setup.py` | Qdrant collection setup and dataset seeding |
+| `tools.py` | Tool adapters shared with the agent |
+| `logging_config.py` | Structured application logging |
+| `docs/` | Additional implementation documentation |
 
-### Session Continuity
+## Knowledge Base
 
-The `uuid` parameter enables multi-turn conversations:
-1. Send query with `uuid=abc-123`
-2. System creates thread with checkpoint
-3. Send follow-up query with same `uuid`
-4. Workflow resumes with full conversation history via `interaction_summary`
+Qdrant retrieval is domain-filtered and uses:
 
----
+- Gemini dense embeddings
+- BM25 sparse vectors from FastEmbed
+- Reciprocal Rank Fusion
+- Payload filtering by canonical domain
+- Retrieved titles, components, and Markdown troubleshooting records
 
-## 🔮 Future Enhancements
+The collection and domain payload index are checked during setup/query paths. Missing keyword indexes can be created automatically when filtering reports an index requirement.
 
-### 1. **Persistent Vector Database**
-- Replace mock `query_db()` with Qdrant/Weaviate/Pinecone
-- Populate with RO troubleshooting procedures
-- Support multi-domain knowledge (HVAC, electrical, plumbing)
+## Logging
 
-### 2. **Real YOLO Model Integration**
-- Replace mock detections with actual YOLOv8/v9 inference
-- Fine-tune on RO component images
-- Add bounding box confidence thresholds
+Structured JSON events are written through `logging_config.py`. Logged event families include workflow node entry, vision detections, VLM completion, Qdrant hybrid searches, context usage, and errors.
 
-### 3. **Database Staging Implementation**
-- Implement `db_staging_node()` to archive:
-  - Session transcripts
-  - YOLO telemetry
-  - Hardware model numbers
-  - Diagnostic outcomes
-- Enable analytics on failure patterns
+## Known Limitations
 
-### 4. **Streaming Responses**
-- Uncomment lines 248–249 in `agent.py` to enable token-by-token streaming
-- Update frontend to render token stream in real-time
-- Improve perceived latency
+- LangGraph session state currently uses `InMemorySaver`; conversation state is not shared across restarts or multiple backend replicas.
+- Uploaded images are stored temporarily while each request is processed.
+- The resolved-diagnostics staging node is still a placeholder.
+- A deployed frontend and backend must both be reachable with the correct frontend/backend configuration.
 
-### 5. **Multi-Domain Support**
-- Add HVAC diagnostics domain
-- Add electrical/lighting domain
-- Abstract domain-specific prompts into config files
+## Contributing
 
-### 6. **Hardware Model Library**
-- Build reference database of:
-  - Brand + model → known failure modes
-  - Brand + model → specific maintenance schedules
-  - Brand + model → parts compatibility matrix
+Contributions are welcome for:
 
-### 7. **Confidence Threshold Tuning**
-- A/B test threshold values (currently 0.75)
-- Track clarification success rates
-- Optimize for minimal user friction
+- Persistent LangGraph checkpoints
+- Additional diagnostic domains
+- Persistent resolved-session storage
+- Frontend SSE and error-state improvements
+- Vision model and knowledge-base quality
+- Deployment automation and observability
 
-### 8. **Observability**
-- Integrate with LangSmith for tracing
-- Collect per-node latencies
-- Monitor LLM token usage and costs
-
----
-
-## 📝 Logging
-
-Structured JSON logging to `logs/app.log` (rotating, 5MB max):
-
-```json
-{"event": "node_enter", "node": "setup_node"}
-{"event": "node_enter", "node": "gatekeeper_node"}
-{"event": "error", "error": "YOLO detection timeout"}
-```
-
----
-
-## 🤝 Contributing
-
-Contributions welcome! Focus areas:
-1. Vector DB integration
-2. YOLO model fine-tuning
-3. Additional diagnostic domains
-4. Frontend streaming UI
-
----
-
-## 📄 License
+## License
 
 MIT
 
 ---
 
-## 🙋 Questions?
-
-- Review `agent.py` for node implementation details
-- Check `tools.py` for CV/DB interface stubs
-- See `app.py` for FastAPI routing
-
----
-
-**Created**: June 2026  
-**Repository**: [valerian060/AI-Diagnostic-Orchestrator](https://github.com/valerian060/AI-Diagnostic-Orchestrator)
+**Repository:** [valerian060/AI-Diagnostic-Orchestrator](https://github.com/valerian060/AI-Diagnostic-Orchestrator)
