@@ -74,7 +74,7 @@ async def health_check(
     return JSONResponse(content=payload, status_code=http_status)
 @app.post(path='/api/query')
 async def run_workflow(
-    query: str = Form(...),
+    query: Optional[str] = Form(None),
     domain: str = Form(...),
     uuid: str = Form(...),
     image: Optional[UploadFile] = File(None)
@@ -88,8 +88,14 @@ async def run_workflow(
                 tmp_file.write(contents)
                 image_path = tmp_file.name
 
+    query_text = (query or "").strip()
+    if not query_text and not image_path:
+        raise HTTPException(status_code=400, detail="Either 'query' or 'image' must be provided.")
+
+    effective_query = query_text or "No explicit text reported. Please inspect the uploaded image."
+
     init_state = {
-        'conversation' : [HumanMessage(content=query)],
+        'conversation' : [HumanMessage(content=effective_query)],
         'domain' : domain,
         'image_present': image_path is not None,
         'metadata': {
