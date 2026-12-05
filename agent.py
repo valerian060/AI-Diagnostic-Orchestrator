@@ -2,9 +2,11 @@ from langgraph.graph import StateGraph,START,END,add_messages
 from langchain_core.messages import BaseMessage,SystemMessage,HumanMessage,AIMessage,AIMessageChunk
 from langgraph.checkpoint.memory import InMemorySaver
 from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator
-from tools import query_db,yolo_search,spatial_description,canonicalize_domain
+from tools import analyze_image_with_vlm,query_db,yolo_search,spatial_description,canonicalize_domain
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel,Field
+from google.genai.errors import APIError
+import httpx
 from logging_config import log_event
 from settings import settings
 import asyncio
@@ -15,6 +17,12 @@ class AgentState(TypedDict):
     image_present: bool
     components_identified : List[Dict[str,Any]]
     spatial_description : str
+    needs_visual_analysis: bool
+    visual_analysis_reason: str
+    vlm_status: str
+    vlm_model: str
+    image_usability: str
+    vlm_result: str
     conversation : Annotated[List[BaseMessage],add_messages]
     db_lookup_results : str
     confidence_score :  float
@@ -55,6 +63,17 @@ class GatekeeperOutput(BaseModel):
         ),
         default="universal"
     )
+    needs_visual_analysis: bool = Field(
+        default=False,
+        description=(
+            "True only when an uploaded image is likely needed to answer a visual question "
+            "that component labels and spatial layout cannot resolve. A detection alone is not enough."
+        ),
+    )
+    visual_analysis_reason: str = Field(
+        default="",
+        description="Briefly explain why additional image analysis is or is not needed.",
+    )
 
 
 class QueryRewriteOutput(BaseModel):
@@ -85,14 +104,13 @@ llm = ChatGoogleGenerativeAI(
     **({"api_key": settings.gemini_api_key} if settings.gemini_api_key else {}),
 )
 '''
-[ START ] ──> setup_node (Runs YOLO pre-processing)
-                 │
-                 ▼
-          gatekeeper_node (Assigns confidence_score)
-                 │
-        🚀 [ CONDITIONAL EDGE ]
-          ├── (Score < 0.75)  ──► clarifier_node ──┐
-          └── (Score >= 0.75) ──► tools_engine  ───┼──► diagnoser_node ──► [ END ]
+[START] -> setup_node -> gatekeeper_node
+                            ├─ score == 1.0 -> db_staging_node -> END
+                            ├─ requested + image + VLM key -> image_analysis_node
+                            │                                 -> confidence routing
+                            ├─ score < 0.75 -> clarifier_node -> END
+                            └─ otherwise -> rewrite_query -> diagnoser
+                                                   -> summariser -> END
 '''
 
 async def setup_node(state : AgentState) -> Dict[str,Any]:
@@ -107,14 +125,26 @@ async def setup_node(state : AgentState) -> Dict[str,Any]:
             'domain': domain,
             'image_present': True,
             'components_identified': detected,
-            'spatial_description': spatial_data
+            'spatial_description': spatial_data,
+            'needs_visual_analysis': False,
+            'visual_analysis_reason': '',
+            'vlm_status': 'not_used',
+            'vlm_model': '',
+            'image_usability': 'not_assessed',
+            'vlm_result': ''
         }
 
     return {
         'domain': domain,
         'image_present': False,
         'components_identified': [],
-        'spatial_description': ''
+        'spatial_description': '',
+        'needs_visual_analysis': False,
+        'visual_analysis_reason': '',
+        'vlm_status': 'not_used',
+        'vlm_model': '',
+        'image_usability': 'not_assessed',
+        'vlm_result': ''
     }
 
 async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
@@ -156,6 +186,12 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     - **Active Troubleshooting (Score >= 0.75):** If the issue is not yet resolved, but the user query or computer-vision inputs naturally align with troubleshooting the active hardware domain track, assign a score >= 0.75.
     - **Ambiguous / Out-of-Bounds (Score < 0.75):** Assign a score < 0.75 if the user input is vague, irrelevant, represents a domain mismatch, or if image features are uninterpretable.
     - If an image was submitted but Fresh YOLO Detections is empty, explicitly state in your reasoning that no useful components were detected in the submitted image. Do not treat the empty detections alone as a domain mismatch; evaluate the user's text independently. If the text needs visual details that were not detected, assign a score < 0.75 and ask for a clearer or relevant image.
+
+    [OPTIONAL IMAGE-REASONING DECISION]
+    - Set `needs_visual_analysis` to true only when an uploaded image is relevant and the user asks for visual evidence beyond component labels/layout (for example, reading a visible label or describing a visible connection/condition).
+    - A detection by itself is not a reason to call another model. A relevant image may still be worth reviewing when detections are empty.
+    - Set it to false when there is no image or when the text and existing detections are enough for ordinary troubleshooting.
+    - You have not seen the image pixels. Do not claim that the image is clear, usable, or proves a fault; the optional image model will assess usability if called.
     """
     try:
         messages = [
@@ -169,7 +205,9 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
         return {
             "confidence_score": assessment.confidence_score,
             "gatekeeper_reason": assessment.reasoning,
-            "model_no": assessment.model_no
+            "model_no": assessment.model_no,
+            "needs_visual_analysis": assessment.needs_visual_analysis,
+            "visual_analysis_reason": assessment.visual_analysis_reason
         }
         
     except Exception as e:
@@ -178,7 +216,9 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
         return {
                 "confidence_score": 0.0, 
                 "gatekeeper_reason": "LLM extraction exception occurred.", 
-                "model_no": "universal"
+                "model_no": "universal",
+                "needs_visual_analysis": False,
+                "visual_analysis_reason": ""
             }
 
 async def clarifier_node(state : AgentState) -> Dict[str,Any]:
@@ -188,6 +228,7 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     
     rejection_reason = state.get("gatekeeper_reason") or "The query parameters fell outside the operational domain boundary."
     interaction_summary = state.get("interaction_summary") or "No prior troubleshooting history recorded for this session."
+    visual_evidence = state.get("vlm_result") or "No additional image analysis was run."
     msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
     last_query = msgs[-1].content if msgs else 'No explicit text reported'
     system_prompt = f"""
@@ -196,6 +237,7 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     CONTEXT TELEMETRY:
     1. Historical Session Summary: "{interaction_summary}"
     2. Current Information Gap: "{rejection_reason}"
+    3. Optional Image Evidence: "{visual_evidence}"
     
     Your task is to analyze the gap in the context of what has already occurred in the session, and formulate a single, direct, conversational follow-up question.
     
@@ -205,10 +247,50 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     - Do not offer solutions yet; focus strictly on gathering the missing detail specified in the Information Gap.
     """
     response = await llm.ainvoke([SystemMessage(content=system_prompt),HumanMessage(content=f"User's newest message: {last_query}")])
-    clarification_message = response.content
+    clarification_message = add_vlm_disclosure(response.content, state)
     return {
         "conversation": [AIMessage(content=clarification_message)]
     }
+
+async def image_analysis_node(state: AgentState) -> Dict[str, Any]:
+    """Run optional Gemini image analysis after the gatekeeper requests it."""
+    metadata = state.get("metadata", {})
+    image_path = metadata.get("uploaded_img_path")
+    if not image_path or not settings.gemini_vlm_api_key:
+        return {}
+
+    human_messages = [msg for msg in state["conversation"] if isinstance(msg, HumanMessage)]
+    last_query = human_messages[-1].content if human_messages else ""
+    try:
+        result = await asyncio.to_thread(
+            analyze_image_with_vlm,
+            image_path,
+            str(last_query),
+            state.get("components_identified", []),
+            state.get("spatial_description", ""),
+            metadata.get("uploaded_img_mime_type"),
+            state.get("visual_analysis_reason", ""),
+        )
+        log_event(
+            "image_vlm_completed",
+            domain=state.get("domain", ""),
+            model=settings.gemini_vlm_model,
+            image_usability=result.image_usability,
+        )
+        return {
+            "vlm_status": "used",
+            "vlm_model": settings.gemini_vlm_model,
+            "image_usability": result.image_usability,
+            "vlm_result": result.model_dump_json(),
+        }
+    except (APIError, httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
+        log_event("error", source="image_analysis_node", error=str(exc))
+        return {
+            "vlm_status": "failed",
+            "vlm_model": "",
+            "image_usability": "unavailable",
+            "vlm_result": "",
+        }
 
 async def rewrite_query_node(state : AgentState) -> Dict[str,Any]:
     '''
@@ -229,6 +311,7 @@ async def rewrite_query_node(state : AgentState) -> Dict[str,Any]:
     [CURRENT VISUAL INPUT SIGNALS]
     - Verified YOLO Components Detected: {state.get('components_identified', [])}
     - Spatial Layout Analysis: "{state.get('spatial_description', 'N/A')}"
+    - Optional VLM Observations: {state.get('vlm_result', 'Not run')}
 
     [TROUBLESHOOTING HISTORY SUMMARY]
     - {state.get('interaction_summary', 'No prior history')}
@@ -307,6 +390,11 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     [RUNNING SESSION HISTORY LOG]
     - {state.get('interaction_summary', 'No previous history recorded.')}
 
+    [OPTIONAL IMAGE REVIEW]
+    - Status: {state.get('vlm_status', 'not_used')}
+    - Image usability: {state.get('image_usability', 'not_assessed')}
+    - Visual observations and uncertainties: {state.get('vlm_result', 'No additional image analysis was run.')}
+
     [MATCHED HYBRID VECTOR KNOWLEDGE BASE CHUNKS]
     {state.get('db_lookup_results', 'No relevant information')}
 
@@ -315,13 +403,15 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     2. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
     3. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
     4. If the active domain is "home_ro", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly. If the active domain is "pc_parts", focus on component seating, power rails, thermals, POST/display checks, and ESD-safe inspection steps.
+    5. Treat image analysis as observations, not proof of a fault. Do not claim the optional image model was consulted unless its status is "used".
+    6. If image usability is "unusable", do not draw conclusions from the image; rely on the text and retrieved guidance, and request a clearer image only if needed.
     """
     full_response=""
     try:
         #async for chunk in llm.astream([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")]):
             #full_response+=content_to_text(chunk.content)
         full_response = await llm.ainvoke([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")])
-        response_text = content_to_text(full_response.content)
+        response_text = add_vlm_disclosure(full_response.content, state)
         db_context = state.get('db_lookup_results', '')
         log_event(
             'qdrant_context_usage',
@@ -342,7 +432,7 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
 
         return {
                 "conversation": [
-                    AIMessage(content=full_response.content)
+                    AIMessage(content=response_text)
                 ]
             }
     except Exception as e:
@@ -409,12 +499,24 @@ def router(state : AgentState) -> str:
     '''
     Conditional Edge for more clarifaction or proceed to tools use
     '''
-    if state['confidence_score'] < 0.75:
-        return 'to_clarifier_node'
-    elif state['confidence_score'] == 1.0:
+    if state['confidence_score'] == 1.0:
         return 'to_staging_node'
+    elif (
+        state.get('needs_visual_analysis', False)
+        and state.get('image_present', False)
+        and state.get('metadata', {}).get('uploaded_img_path')
+        and settings.gemini_vlm_api_key
+    ):
+        return 'to_image_analysis'
+    elif state['confidence_score'] < 0.75:
+        return 'to_clarifier_node'
     else:
         return 'rewrite_query'
+
+def router_after_image_analysis(state: AgentState) -> str:
+    if state['confidence_score'] < 0.75:
+        return 'to_clarifier_node'
+    return 'rewrite_query'
 
 def content_to_text(content) ->str:
     if isinstance(content, str):
@@ -429,12 +531,25 @@ def content_to_text(content) ->str:
 
     return str(content)
 
+def add_vlm_disclosure(content: Any, state: AgentState) -> str:
+    response_text = content_to_text(content)
+    if state.get("vlm_status") != "used":
+        return response_text
+
+    model = state.get("vlm_model") or "Gemini"
+    usability = state.get("image_usability", "not assessed")
+    return (
+        f"**Image review:** I also consulted Gemini image analysis ({model}); "
+        f"the image was assessed as {usability}.\n\n{response_text}"
+    )
+
 
 
 
 graph = StateGraph(AgentState)
 graph.add_node('setup',setup_node)
 graph.add_node('gatekeeper',gatekeeper_node)
+graph.add_node('image_analysis', image_analysis_node)
 graph.add_node('clarifier',clarifier_node)
 graph.add_node('rewrite_query',rewrite_query_node)
 graph.add_node('diagnoser',diagnoser_node)
@@ -442,7 +557,8 @@ graph.add_node('summariser',summariser_node)
 graph.add_node('db_staging',db_staging_node)
 graph.add_edge(START,'setup')
 graph.add_edge('setup','gatekeeper')
-graph.add_conditional_edges('gatekeeper',router,{'to_clarifier_node':'clarifier','rewrite_query':'rewrite_query','to_staging_node':'db_staging'})
+graph.add_conditional_edges('gatekeeper',router,{'to_clarifier_node':'clarifier','to_image_analysis':'image_analysis','rewrite_query':'rewrite_query','to_staging_node':'db_staging'})
+graph.add_conditional_edges('image_analysis',router_after_image_analysis,{'to_clarifier_node':'clarifier','rewrite_query':'rewrite_query'})
 graph.add_edge('clarifier',END)
 graph.add_edge('rewrite_query','diagnoser')
 graph.add_edge('db_staging',END)

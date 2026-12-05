@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from qdrant_service import query_qdrant
 from vision_service import detect_components
+from vlm_service import ImageAnalysisOutput, analyze_image
 
 DOMAIN_ALIASES: Dict[str, str] = {
     "ro": "home_ro",
@@ -30,6 +31,25 @@ def canonicalize_domain(domain: str) -> str:
 def yolo_search(domain: str, img_link: str) -> List[Dict[str, Any]]:
     """Run the domain's selected vision model via Roboflow."""
     return detect_components(canonicalize_domain(domain), img_link)
+
+
+def analyze_image_with_vlm(
+    image_path: str,
+    query: str,
+    components: List[Dict[str, Any]],
+    spatial: str,
+    mime_type: Optional[str] = None,
+    visual_analysis_reason: str = "",
+) -> ImageAnalysisOutput:
+    """Run optional image-grounded visual analysis."""
+    return analyze_image(
+        image_path,
+        query,
+        components,
+        spatial,
+        mime_type,
+        visual_analysis_reason,
+    )
 
 
 def query_db(

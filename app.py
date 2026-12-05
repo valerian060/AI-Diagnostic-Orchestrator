@@ -92,7 +92,10 @@ async def run_workflow(
         'conversation' : [HumanMessage(content=query)],
         'domain' : domain,
         'image_present': image_path is not None,
-        'metadata': {'uploaded_img_path' : image_path}
+        'metadata': {
+            'uploaded_img_path': image_path,
+            'uploaded_img_mime_type': image.content_type if image_path and image else None,
+        }
     }
     config = {"configurable": {"thread_id":uuid}}
 

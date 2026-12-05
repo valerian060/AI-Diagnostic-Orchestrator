@@ -46,6 +46,10 @@ class Settings:
         self.gemini_api_key: str = (
             os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         ).strip()
+        self.gemini_vlm_api_key: str = os.getenv("GEMINI_VLM_API_KEY", "").strip()
+        self.gemini_vlm_model: str = os.getenv(
+            "GEMINI_VLM_MODEL", "gemini-4-hydrogen"
+        ).strip()
         self.gemini_llm_model: str = os.getenv("GEMINI_LLM_MODEL", "gemini-3.1-flash-lite").strip()
         self.gemini_embedding_model: str = os.getenv(
             "GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"

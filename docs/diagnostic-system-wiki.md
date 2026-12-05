@@ -25,7 +25,10 @@ Gatekeeper: check domain fit, information sufficiency, and resolution
       /             |                    \
  low confidence   active issue          confirmed resolved
       |             |                    |
- Clarify      Rewrite search query    Stage resolution*
+ Clarify      Optional image review    Stage resolution*
+                    | (if requested, image + key available)
+                    v
+             Rewrite search query
                     |
                     v
           Domain-filtered hybrid search
@@ -54,7 +57,8 @@ The assistant should reason from four bounded inputs:
    summary, so the system can stay on-topic without replaying the full history
    into every prompt.
 3. **Visual evidence** — component labels and approximate positions when an
-   image is available.
+   image is available, with optional VLM observations when specifically
+   requested by the gatekeeper.
 4. **Retrieved references** — relevant, domain-filtered troubleshooting
    guidance from the knowledge base.
 
@@ -86,9 +90,9 @@ combines:
 - A strict domain filter and a small result limit.
 
 The diagnoser receives those references along with the current symptoms,
-detected components, spatial layout, and short session summary. This keeps
-responses tied to the selected system and available guidance instead of relying
-only on model recall.
+detected components, spatial layout, optional VLM observations, and short
+session summary. This keeps responses tied to the selected system and available
+guidance instead of relying only on model recall.
 
 ## Reliability and cost principles
 
@@ -113,20 +117,30 @@ only on model recall.
 These are architectural cost controls, not a guarantee of zero hallucinations,
 fixed model behavior, or a particular operating cost.
 
-## Planned VLM role
+## Optional VLM image review
 
-A vision-language model (VLM) is a planned addition for visual questions that
-component detection and spatial layout cannot answer. It should complement the
-CNN, not replace its lightweight identification role:
+A Gemini vision-language model (VLM) complements the Roboflow detector for
+image-specific questions that labels and spatial layout cannot answer:
 
 1. Run the existing detector to identify likely parts and positions.
-2. Use that compact result directly for ordinary diagnostic turns.
-3. Invoke a VLM selectively when image-specific reasoning is necessary—for
-   example, when a visible condition or relationship cannot be inferred from
-   component labels alone.
-4. Ask the VLM for concise, evidence-based observations and pass those
-   observations to the diagnostic workflow, rather than repeatedly forwarding
-   long visual descriptions or making every turn a VLM call.
+2. The gatekeeper may request a VLM review when the image is relevant and the
+   user asks about visual details not represented by detections.
+3. The graph invokes the review only when an image path and the separate
+   `GEMINI_VLM_API_KEY` are available. An empty key disables this branch; it
+   does not fall back to `GEMINI_API_KEY`. The resolved route
+   (`confidence_score == 1.0`) takes priority and ends without a VLM call.
+4. The VLM returns structured image usability, visible observations, and
+   uncertainties. These are passed to clarification or diagnosis, and a
+   response discloses the consultation only after a successful call.
+5. API/validation failures are logged and the baseline graph continues without
+   claiming the VLM was used.
+
+The VLM is instructed to report visible evidence, not diagnose faults. Its
+output is still model-generated and should be treated as fallible. The
+gatekeeper does not inspect image pixels; the VLM produces the usability
+assessment only when invoked.
+Review Gemini API data-handling terms and obtain appropriate consent before
+sending sensitive images to the external service.
 
 Reusing a capable pretrained VLM may reduce the need to collect and label a
 large condition-specific dataset or train a separate visual reasoner. This is a
@@ -144,13 +158,16 @@ quality, latency, token usage, and inference cost.
 - Conversation checkpoints use `InMemorySaver`, so session state is not
   durable across backend restarts.
 - The resolved-diagnostic staging node does not yet save anything.
-- The planned VLM reasoning path is not implemented yet.
+- Optional image review is implemented but has not yet been validated against
+  real images, latency, or diagnostic-quality baselines.
 
 ## Implementation map
 
 - `app.py` — FastAPI health/query endpoints, temporary image handling, and SSE.
 - `agent.py` — LangGraph state, gatekeeper, clarification, query rewriting,
-  diagnosis, and conversation summarization.
+  optional image-review routing, diagnosis, and conversation summarization.
+- `vlm_service.py` — Separate-key Gemini image calls and structured visual
+  observations.
 - `vision_service.py` — Roboflow model selection and component detections.
 - `tools.py` — Domain normalization and the agent-facing vision/retrieval tools.
 - `qdrant_service.py` — Dense/sparse embeddings and hybrid retrieval.
