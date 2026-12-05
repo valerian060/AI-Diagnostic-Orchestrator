@@ -108,7 +108,7 @@ llm = ChatGoogleGenerativeAI(
                             ├─ score == 1.0 -> db_staging_node -> END
                             ├─ requested + image + VLM key -> image_analysis_node
                             │                                 -> confidence routing
-                            ├─ score < 0.75 -> clarifier_node -> END
+                            ├─ score < 0.75 -> clarifier_node -> summariser -> END
                             └─ otherwise -> rewrite_query -> diagnoser
                                                    -> summariser -> END
 '''
@@ -559,7 +559,7 @@ graph.add_edge(START,'setup')
 graph.add_edge('setup','gatekeeper')
 graph.add_conditional_edges('gatekeeper',router,{'to_clarifier_node':'clarifier','to_image_analysis':'image_analysis','rewrite_query':'rewrite_query','to_staging_node':'db_staging'})
 graph.add_conditional_edges('image_analysis',router_after_image_analysis,{'to_clarifier_node':'clarifier','rewrite_query':'rewrite_query'})
-graph.add_edge('clarifier',END)
+graph.add_edge('clarifier','summariser')
 graph.add_edge('rewrite_query','diagnoser')
 graph.add_edge('db_staging',END)
 graph.add_conditional_edges('diagnoser',lambda state:'done',{'done':'summariser'})
