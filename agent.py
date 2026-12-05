@@ -2,15 +2,17 @@ from langgraph.graph import StateGraph,START,END,add_messages
 from langchain_core.messages import BaseMessage,SystemMessage,HumanMessage,AIMessage,AIMessageChunk
 from langgraph.checkpoint.memory import InMemorySaver
 from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator
-from tools import query_db,yolo_search,spatial_description
+from tools import query_db,yolo_search,spatial_description,canonicalize_domain
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel,Field
 from logging_config import log_event
+from settings import settings
 import asyncio
 
 
 class AgentState(TypedDict):
     domain : str
+    image_present: bool
     components_identified : List[Dict[str,Any]]
     spatial_description : str
     conversation : Annotated[List[BaseMessage],add_messages]
@@ -49,12 +51,39 @@ class GatekeeperOutput(BaseModel):
         description=(
             "Must be 'universal' if machine details are vague or missing. "
             "If explicit, extract using the rigid lowercased format: `<brand_name>_<model_variant>`. "
-            "Examples: 'lenovo_loq_15', 'asus_rog_strix'."
+            "Examples: 'kent_grand_plus', 'aquaguard_aura'."
         ),
         default="universal"
     )
-API_KEY = ''
-llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite",temperature =0.0 ,api_key=API_KEY)
+
+
+class QueryRewriteOutput(BaseModel):
+    technical_keywords: List[str] = Field(
+        description=(
+            "6 to 10 lowercase snake_case diagnostic symptom, failure-mode, and procedure tokens "
+            "matching the Qdrant knowledge-base schema, e.g. "
+            "['bad_taste_after_service', 'chemical_taste', 'post_service_flush', 'storage_tank_hygiene', 'contamination']."
+        )
+    )
+    target_components: List[str] = Field(
+        description=(
+            "2 to 5 lowercase snake_case physical component identifiers combining visible YOLO detections "
+            "and inferred hidden components, e.g. ['carbon_filter', 'mineralizer', 'storage_tank', 'dispensing_tubing']."
+        )
+    )
+    semantic_query: str = Field(
+        description=(
+            "A concise 1-2 sentence natural-language scenario and symptom summary optimized for "
+            "dense semantic retrieval against diagnostic titles and markdown guides."
+        )
+    )
+
+
+llm = ChatGoogleGenerativeAI(
+    model=settings.gemini_llm_model,
+    temperature=0.0,
+    **({"api_key": settings.gemini_api_key} if settings.gemini_api_key else {}),
+)
 '''
 [ START ] ──> setup_node (Runs YOLO pre-processing)
                  │
@@ -69,16 +98,24 @@ llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite",temperature =0.0 ,api
 async def setup_node(state : AgentState) -> Dict[str,Any]:
     '''Inital Setup'''
     log_event( "node_enter", node="setup_node")
-    img_path = state['metadata']['uploaded_img_path']
-    print((img_path))
+    domain = canonicalize_domain(state.get('domain', ''))
+    img_path = state.get('metadata', {}).get('uploaded_img_path')
     if img_path:
-        detected = yolo_search(state['domain'],img_path)
+        detected = await asyncio.to_thread(yolo_search, domain, img_path)
         spatial_data = spatial_description(detected)
-        print(spatial_data)
-        print(detected)
-        return {'components_identified':detected,'spatial_description' : spatial_data}
+        return {
+            'domain': domain,
+            'image_present': True,
+            'components_identified': detected,
+            'spatial_description': spatial_data
+        }
 
-    return {'components_identified':[],'spatial_description' : ''}
+    return {
+        'domain': domain,
+        'image_present': False,
+        'components_identified': [],
+        'spatial_description': ''
+    }
 
 async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     '''Gatekeeper node finds confidence score'''
@@ -103,20 +140,22 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     
     [NEW INPUT SIGNALS CURRENT TURN]
     Latest User Inquiry: "{last_query}"
+    User Submitted Image: {state.get('image_present', False)}
     Fresh YOLO Detections: {state['components_identified']}
     Spatial Configuration: "{state['spatial_description']}"
     
     [HARDWARE IDENTIFIER EXTRACTION RULES - CRITICAL]
-    - Scan the entire conversation context (both the [PREVIOUS CONVERSATION PROFILE SUMMARY] and the [NEW INPUT SIGNALS CURRENT TURN]) for any explicit mention of a hardware brand, laptop line, or component signature.
+    - Scan the entire conversation context (both the [PREVIOUS CONVERSATION PROFILE SUMMARY] and the [NEW INPUT SIGNALS CURRENT TURN]) for any explicit mention of a hardware brand, model line, or component signature.
     - If found, you MUST extract it and update the `model_no` output key.
     - Convert the extraction into a strict, lowercase alphanumeric snake_case string following this pattern: `<brand_name>_<model_variant>`
-      * Examples: "Lenovo LOQ 15" -> "lenovo_loq_15", "Asus ROG Strix" -> "asus_rog_strix", "HP Victus 16" -> "hp_victus_16".
+      * Examples: "Kent Grand Plus" -> "kent_grand_plus", "Aquaguard Aura" -> "aquaguard_aura", "Pureit Ultima" -> "pureit_ultima".
     - If no distinct brand name or model configuration is present anywhere in the session history, default the `model_no` key to exactly: "universal".
     
     [EVALUATION RULES]
     - **Resolution Detected (Score = 1.0):** If the user explicitly confirms that their hardware issue is resolved, fixed, or working now (e.g., "that fixed it!", "it works now", "solved", "the light turned green"), you MUST bypass normal routing scoring and assign a confidence_score of EXACTLY 1.0.
     - **Active Troubleshooting (Score >= 0.75):** If the issue is not yet resolved, but the user query or computer-vision inputs naturally align with troubleshooting the active hardware domain track, assign a score >= 0.75.
     - **Ambiguous / Out-of-Bounds (Score < 0.75):** Assign a score < 0.75 if the user input is vague, irrelevant, represents a domain mismatch, or if image features are uninterpretable.
+    - If an image was submitted but Fresh YOLO Detections is empty, explicitly state in your reasoning that no useful components were detected in the submitted image. Do not treat the empty detections alone as a domain mismatch; evaluate the user's text independently. If the text needs visual details that were not detected, assign a score < 0.75 and ask for a clearer or relevant image.
     """
     try:
         messages = [
@@ -134,7 +173,7 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
         }
         
     except Exception as e:
-        log_event('error',error = e)
+        log_event('error', error=str(e))
         print(f"  ❌ [Gatekeeper Error] Structural extraction fallback triggered: {e}")
         return {
                 "confidence_score": 0.0, 
@@ -152,7 +191,7 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
     last_query = msgs[-1].content if msgs else 'No explicit text reported'
     system_prompt = f"""
-    You are an expert triage assistant for an RO filtration troubleshooting system.
+    You are an expert hardware triage assistant for the '{state['domain']}' diagnostic domain.
     
     CONTEXT TELEMETRY:
     1. Historical Session Summary: "{interaction_summary}"
@@ -173,41 +212,75 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
 
 async def rewrite_query_node(state : AgentState) -> Dict[str,Any]:
     '''
-    Rewrites Query, performs DB Lookup
+    Rewrites Query into structured sparse + dense signals and performs Qdrant hybrid lookup
     '''
+    log_event('node_enter', node="rewrite_query_node")
     msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
     last_query = msgs[-1].content if msgs else 'No explicit text reported'
+    domain = canonicalize_domain(state.get('domain', ''))
 
-    system_prompt= f"""
-    You are a highly specialized technical search optimization engine for a physical hardware diagnostics platform.
-    Your task is to rewrite the incoming user conversation history and computer-vision signals into a single, high-density keyword search string optimized for a vector database similarity lookup.
+    system_prompt = f"""
+    You are a technical search optimization engine for a hybrid (dense + BM25 sparse) hardware diagnostics vector database.
+    Your job is to convert the user's symptoms, session summary, and vision detections into structured retrieval signals matching the exact schema of our Qdrant knowledge base.
 
     [ACTIVE OPERATIONAL TARGET DOMAIN]
-    {state['domain']}
+    {domain}
 
     [CURRENT VISUAL INPUT SIGNALS]
-    - Verified YOLO Components Detected: {state['components_identified']}
-    - Spatial Layout Analysis: "{state['spatial_description']}"
+    - Verified YOLO Components Detected: {state.get('components_identified', [])}
+    - Spatial Layout Analysis: "{state.get('spatial_description', 'N/A')}"
 
     [TROUBLESHOOTING HISTORY SUMMARY]
-    - {state.get('interaction_summary','No prior history')}
+    - {state.get('interaction_summary', 'No prior history')}
 
     [CONVERSATION RUNNING PROFILE]
     - Latest User Complaint: "{last_query}"
 
-    [REWRITING STRATEGY & RULES]
-    1. DO NOT return full sentences, conversational filler, or explanations. Return ONLY raw search tokens.
-    2. Combine the core visible hardware component names with the explicit symptoms described by the user.
-    3. CRITICAL: Deduce and append 2 to 3 hidden, unseeable engineering components or underlying systemic issues that traditionally cause these exact symptoms (e.g., if symptoms are power-related, include internal rails, capacitors, or firmware limits).
-    4. Output all terms separated by clean spaces in a single flat line.
-
-    [OUTPUT FORMAT EXAMPLE]
-    desktop_pc ram_slot motherboard blank_screen post_failure clear_cmos bios_update volt_rail
+    [SCHEMA & FORMATTING RULES FOR SPARSE + DENSE RETRIEVAL]
+    1. `technical_keywords`: Generate 6 to 10 lowercase `snake_case` diagnostic tokens covering the explicit symptoms, failure modes, water/hardware conditions, and corrective procedures.
+       - Format strictly like these dataset examples:
+         "bad_taste_after_service", "chemical_taste", "plastic_taste", "odour_after_filter_change", "post_service_flush", "storage_tank_hygiene", "tubing_material", "contamination"
+    2. `target_components`: List 2 to 5 lowercase `snake_case` physical component identifiers relevant to the issue.
+       - Include both visible detected components AND 1 to 3 unseeable/downstream components that commonly drive the symptom.
+       - Format strictly like these dataset examples:
+         "carbon_filter", "mineralizer", "storage_tank", "dispensing_tubing", "ro_membrane", "sediment_filter", "auto_shutoff_valve"
+    3. `semantic_query`: Write a concise 1 to 2 sentence plain-English diagnostic scenario description summarizing the symptom, context, and suspected root causes for dense embedding similarity search.
     """
-    response = await llm.ainvoke([SystemMessage(content=system_prompt), HumanMessage(content="Generate the optimized target database keyword search token array string now.") ])
-    db_query : str  = cast(str,response.content)
-    docs = query_db(state['domain'],db_query)
-    return {'db_lookup_results': docs, 'optimised_query' : db_query}
+
+    rewrite_llm = llm.with_structured_output(QueryRewriteOutput)
+    try:
+        rewritten: QueryRewriteOutput = cast(
+            QueryRewriteOutput,
+            await rewrite_llm.ainvoke([
+                SystemMessage(content=system_prompt),
+                HumanMessage(content="Generate the structured technical_keywords, target_components, and semantic_query now.")
+            ])
+        )
+        raw_tokens = rewritten.technical_keywords + rewritten.target_components
+        deduped_tokens: List[str] = []
+        seen = set()
+        for tok in raw_tokens:
+            cleaned = "_".join(tok.strip().lower().replace("-", "_").split())
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                deduped_tokens.append(cleaned)
+
+        sparse_terms = " ".join(deduped_tokens)
+        semantic_query = rewritten.semantic_query.strip() or str(last_query)
+        sparse_query = f"{sparse_terms} {semantic_query}".strip()
+    except Exception as e:
+        log_event('error', source="rewrite_query_node", error=str(e))
+        detected_names = [
+            str(item.get("class") or item.get("name") or "").strip().lower()
+            for item in state.get("components_identified", [])
+            if item.get("class") or item.get("name")
+        ]
+        sparse_terms = " ".join(detected_names)
+        semantic_query = str(last_query)
+        sparse_query = f"{sparse_terms} {semantic_query}".strip()
+
+    docs = await asyncio.to_thread(query_db, domain, sparse_query, semantic_query)
+    return {'db_lookup_results': docs, 'optimised_query': sparse_terms or sparse_query}
 
 
 async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
@@ -241,13 +314,31 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     1. Formulate the response in highly structured, scannable Markdown formatting using bullet points, short bold headings, and distinct steps.
     2. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
     3. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
-    4. If the active domain is "home_ro_triage", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly.
+    4. If the active domain is "home_ro", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly. If the active domain is "pc_parts", focus on component seating, power rails, thermals, POST/display checks, and ESD-safe inspection steps.
     """
     full_response=""
     try:
         #async for chunk in llm.astream([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")]):
             #full_response+=content_to_text(chunk.content)
         full_response = await llm.ainvoke([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")])
+        response_text = content_to_text(full_response.content)
+        db_context = state.get('db_lookup_results', '')
+        log_event(
+            'qdrant_context_usage',
+            log_target='qdrant',
+            domain=state.get('domain', ''),
+            model_no=state.get('model_no', 'universal'),
+            user_query=last_query,
+            optimised_query=state.get('optimised_query', ''),
+            had_db_results=bool(
+                db_context
+                and "No relevant troubleshooting records" not in db_context
+                and "Knowledge-base lookup unavailable" not in db_context
+            ),
+            db_lookup_chars=len(db_context),
+            db_lookup_results=db_context,
+            model_response=response_text,
+        )
 
         return {
                 "conversation": [
@@ -360,3 +451,6 @@ graph.add_edge('summariser',END)
 
 checkpointer = InMemorySaver()
 workflow = graph.compile(checkpointer=checkpointer)
+
+if __name__ == "__main__":
+    workflow.get_graph().print_ascii()
