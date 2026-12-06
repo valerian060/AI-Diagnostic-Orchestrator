@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multimodal Hardware Diagnostic Triage — Code-Level Explainer</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121933;
+      --surface-2: #182244;
+      --border: #283566;
+      --text: #e6ecff;
+      --muted: #9aa8d6;
+      --accent: #60a5fa;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --violet: #a78bfa;
+      --code-bg: #0a0e1a;
+      --mono: "Cascadia Code", "Fira Code", Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #162147 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 72px;
+    }
+
+    header.hero {
+      background: linear-gradient(135deg, rgba(96,165,250,0.14), rgba(167,139,250,0.10));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 2rem;
+      line-height: 1.2;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      margin: 0 0 18px;
+      max-width: 860px;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    nav.toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 28px;
+      position: sticky;
+      top: 10px;
+      z-index: 20;
+      background: rgba(11, 16, 32, 0.88);
+      backdrop-filter: blur(10px);
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    nav.toc a {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 5px 10px;
+      border-radius: 8px;
+    }
+
+    nav.toc a:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    section { margin-bottom: 34px; }
+
+    h2 {
+      font-size: 1.4rem;
+      margin: 0 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h3 {
+      font-size: 1.05rem;
+      margin: 18px 0 8px;
+      color: var(--accent);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: rgba(96, 165, 250, 0.12);
+      color: #bfdbfe;
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #dbeafe;
+      margin: 10px 0;
+    }
+
+    .ref {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--amber);
+      background: rgba(251, 191, 36, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.25);
+      padding: 2px 7px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    /* Interactive Graph */
+    .graph-shell {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 900px) {
+      .graph-shell { grid-template-columns: 1fr; }
+    }
+
+    .flow-diagram {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .flow-row {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .node-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 13px;
+      font-family: var(--mono);
+      font-size: 12px;
+      text-align: left;
+      transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+      min-width: 148px;
+    }
+
+    .node-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--accent);
+    }
+
+    .node-btn.active {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.14);
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.18);
+    }
+
+    .node-btn small {
+      display: block;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 11px;
+      margin-top: 3px;
+    }
+
+    .arrow-down {
+      text-align: center;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .branch-label {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--amber);
+      text-align: center;
+      margin-bottom: 4px;
+    }
+
+    .inspector-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .kv-list {
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .kv-list li {
+      padding: 6px 0;
+      border-top: 1px solid rgba(40, 53, 102, 0.6);
+      font-size: 13.5px;
+    }
+
+    .kv-list li:first-child { border-top: none; }
+
+    /* File Explorer Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .tab-btn {
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    .tab-btn.active {
+      background: rgba(96, 165, 250, 0.18);
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Sequence Steps */
+    .step-list {
+      counter-reset: step;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+
+    .step-list li {
+      position: relative;
+      padding: 12px 14px 12px 52px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 12px;
+      margin-bottom: 10px;
+    }
+
+    .step-list li::before {
+      counter-increment: step;
+      content: counter(step);
+      position: absolute;
+      left: 14px;
+      top: 12px;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: rgba(96, 165, 250, 0.2);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+    }
+
+    .badge-good { color: var(--emerald); font-weight: 700; }
+    .badge-warn { color: var(--amber); font-weight: 700; }
+    .badge-gap { color: var(--rose); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div class="eyebrow">Code-Level Repo Walkthrough</div>
+      <h1>Multimodal Hardware Diagnostic Triage</h1>
+      <p class="subtitle">
+        A human-readable, code-referenced map of how FastAPI, LangGraph, Roboflow Workflows,
+        optional Gemini VLM escalation, Qdrant Hybrid Search, and interactive SSE checklist tasks work together.
+      </p>
+      <div class="pill-row">
+        <span class="pill">Entry: app.py (FastAPI + SSE)</span>
+        <span class="pill">Graph: agent.py (9 Nodes + InMemorySaver)</span>
+        <span class="pill">Vision: vision_service.py (Roboflow API)</span>
+        <span class="pill">RAG: qdrant_service.py (Dense + BM25 RRF)</span>
+        <span class="pill">Config: settings.py (Singleton)</span>
+      </div>
+    </header>
+
+    <nav class="toc">
+      <a href="#lifecycle">1. Request Lifecycle</a>
+      <a href="#graph">2. Interactive LangGraph Map</a>
+      <a href="#files">3. File-by-File Code Reference</a>
+      <a href="#data-contracts">4. Key Data Contracts</a>
+      <a href="#assessment">5. Honest Assessment</a>
+    </nav>
+
+    <!-- SECTION 1: REQUEST LIFECYCLE -->
+    <section id="lifecycle">
+      <h2>1. End-to-End Request Lifecycle (What Actually Runs)</h2>
+      <ol class="step-list">
+        <li>
+          <strong>Flexible Upload &amp; Temp File Persistence</strong> <span class="ref">app.py:75-105</span><br />
+          <code>POST /api/query</code> accepts optional <code>query</code> (<code>Optional[str] = Form(None)</code>),
+          required <code>domain</code> and <code>uuid</code>, and optional <code>image</code>. If both <code>query</code>
+          and <code>image</code> are empty, it returns <code>400</code>. When an image-only request arrives, it sets
+          <code>HumanMessage</code> to a fallback inspection prompt and saves the image bytes to a temporary file
+          (storing <code>image_present: True</code>, <code>uploaded_img_path</code>, and <code>uploaded_img_mime_type</code>).
+        </li>
+        <li>
+          <strong>Domain Normalization + Off-Thread Roboflow Vision</strong> <span class="ref">agent.py:137-169</span> <span class="ref">vision_service.py:29-126</span><br />
+          <code>setup_node</code> normalizes <code>domain</code> via <code>canonicalize_domain</code> (e.g. <code>"reverse_osmosis"</code>,
+          <code>"ro"</code> &rarr; <code>"home_ro"</code>; <code>"pc"</code> &rarr; <code>"pc_parts"</code>) and resets
+          per-turn fields (including <code>tasks: []</code> and VLM state). If an image exists, it runs
+          <code>yolo_search</code> in a worker thread, which selects the domain's Roboflow workflow/model and formats
+          <code>spatial_description</code> top-down, left-right by <code>(y, x)</code>.
+        </li>
+        <li>
+          <strong>Gatekeeper Scoring &amp; Optional VLM Escalation</strong> <span class="ref">agent.py:171-254</span> <span class="ref">agent.py:572-593</span><br />
+          <code>gatekeeper_node</code> outputs <code>GatekeeperOutput</code> (<code>confidence_score</code>,
+          <code>reasoning</code>, <code>model_no</code>, <code>needs_visual_analysis</code>).
+          <code>router(state)</code> checks resolution first (<code>1.0</code> &rarr; <code>db_staging</code>), then
+          escalates to <code>image_analysis_node</code> <strong>only</strong> if an image is present,
+          <code>gemini_vlm_api_key</code> is configured, and the user explicitly requested visual inspection or the
+          gatekeeper judged pixel-level review necessary. Otherwise it routes directly to <code>clarifier</code>
+          (<code>&lt; 0.75</code>) or <code>rewrite_query</code> (<code>&ge; 0.75</code>).
+        </li>
+        <li>
+          <strong>Structured Query Rewrite &rarr; Qdrant Hybrid RRF Search</strong> <span class="ref">agent.py:322-403</span> <span class="ref">qdrant_service.py:89-238</span><br />
+          <code>rewrite_query_node</code> uses <code>QueryRewriteOutput</code> to generate <code>snake_case</code>
+          <code>technical_keywords</code> + <code>target_components</code> (matching the Qdrant BM25 index) and a prose
+          <code>semantic_query</code> (embedded at 768-d with <code>gemini-embedding-001</code>).
+          <code>query_qdrant</code> runs dual <code>Prefetch</code> queries fused via <code>Fusion.RRF</code> and
+          filtered strictly by <code>domain</code>.
+        </li>
+        <li>
+          <strong>Diagnosis, Last-6 Context &amp; VLM Disclosure</strong> <span class="ref">agent.py:406-475</span> <span class="ref">agent.py:609-628</span><br />
+          Both <code>clarifier_node</code> and <code>diagnoser_node</code> call <code>get_recent_human_messages(state, limit=6)</code>
+          to keep the last 6 user messages in context while prioritizing the active <code>domain</code> and most recent
+          message. If VLM ran, <code>add_vlm_disclosure</code> prepends a short transparency note. <code>diagnoser_node</code>
+          logs retrieved Qdrant chunks vs <code>model_response</code> to <code>logs/qdrant_search.log</code>.
+        </li>
+        <li>
+          <strong>Checklist Task Extraction, SSE Emission &amp; Cleanup</strong> <span class="ref">agent.py:477-514</span> <span class="ref">app.py:114-154</span><br />
+          <code>task_generator_node</code> converts the diagnosis into 2&ndash;5 interactive checklist items
+          (<code>"toggle"</code> or <code>"text"</code>) stored in <code>state["tasks"]</code>, then
+          <code>summariser_node</code> updates <code>interaction_summary</code>. Because <code>app.py</code> filters
+          <code>stream.messages</code> to <code>{"diagnoser", "clarifier"}</code>, <code>task_generator</code>'s raw JSON
+          never leaks into token events. Once the stream finishes, <code>app.py</code> reads <code>tasks</code> from
+          <code>await workflow.aget_state(config)</code>, emits <code>{"type": "tasks", ...}</code>, emits
+          <code>{"type": "done"}</code>, and deletes the temp image in <code>finally</code>.
+        </li>
+      </ol>
+    </section>
+
+    <!-- SECTION 2: INTERACTIVE GRAPH MAP -->
+    <section id="graph">
+      <h2>2. Interactive LangGraph Node Inspector</h2>
+      <p class="subtitle">Click any node in <code>agent.py</code> to inspect exact state reads, state writes, and routing.</p>
+      <div class="graph-shell">
+        <div class="flow-diagram">
+          <div class="flow-row">
+            <button class="node-btn active" data-node="setup">
+              setup_node
+              <small>agent.py:137-169</small>
+            </button>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="flow-row">
+            <button class="node-btn" data-node="gatekeeper">
+              gatekeeper_node
+              <small>agent.py:171-254</small>
+            </button>
+          </div>
+          <div class="arrow-down">&darr; router(state) &mdash; agent.py:572-588</div>
+          <div class="flow-row">
+            <div>
+              <div class="branch-label">needs_vlm + image</div>
+              <button class="node-btn" data-node="image_analysis">
+                image_analysis_node
+                <small>agent.py:282-320</small>
+              </button>
+            </div>
+            <div>
+              <div class="branch-label">score &lt; 0.75</div>
+              <button class="node-btn" data-node="clarifier">
+                clarifier_node
+                <small>agent.py:256-280 (SSE)</small>
+              </button>
+            </div>
+            <div>
+              <div class="branch-label">0.75 &le; score &lt; 1.0</div>
+              <button class="node-btn" data-node="rewrite_query">
+                rewrite_query_node
+                <small>agent.py:322-403</small>
+              </button>
+            </div>
+            <div>
+              <div class="branch-label">score == 1.0</div>
+              <button class="node-btn" data-node="db_staging">
+                db_staging_node
+                <small>agent.py:568-570 (stub)</small>
+              </button>
+            </div>
+          </div>
+          <div class="arrow-down">&darr; (from rewrite_query)</div>
+          <div class="flow-row">
+            <button class="node-btn" data-node="diagnoser">
+              diagnoser_node
+              <small>agent.py:406-475 (SSE)</small>
+            </button>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="flow-row">
+            <button class="node-btn" data-node="task_generator">
+              task_generator_node
+              <small>agent.py:477-514 (SSE tasks)</small>
+            </button>
+          </div>
+          <div class="arrow-down">&darr; (also reached from clarifier)</div>
+          <div class="flow-row">
+            <button class="node-btn" data-node="summariser">
+              summariser_node
+              <small>agent.py:516-566</small>
+            </button>
+          </div>
+        </div>
+
+        <div class="inspector-box" id="node-inspector"></div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: FILE-BY-FILE EXPLORER -->
+    <section id="files">
+      <h2>3. File-by-File Code Reference</h2>
+      <div class="tabs" id="file-tabs">
+        <button class="tab-btn active" data-tab="app">app.py</button>
+        <button class="tab-btn" data-tab="agent">agent.py</button>
+        <button class="tab-btn" data-tab="vision">vision_service.py</button>
+        <button class="tab-btn" data-tab="qdrant">qdrant_service.py</button>
+        <button class="tab-btn" data-tab="tools">tools.py</button>
+        <button class="tab-btn" data-tab="settings">settings.py</button>
+        <button class="tab-btn" data-tab="logging">logging_config.py</button>
+        <button class="tab-btn" data-tab="seed">db_setup.py</button>
+      </div>
+
+      <div class="card">
+        <div class="tab-panel active" id="tab-app">
+          <h3>app.py &mdash; FastAPI Gateway, Health Probe &amp; SSE Stream</h3>
+          <ul class="kv-list">
+            <li><strong>CORS Middleware</strong> <span class="ref">app.py:28-34</span>: Allows <code>GET</code>, <code>POST</code>, and <code>OPTIONS</code> from <code>*</code>.</li>
+            <li><strong><code>health_check(deep=False)</code></strong> <span class="ref">app.py:37-74</span>: Exposed on <code>GET /api/health</code> and <code>GET /health</code>. Instant config checks by default; <code>?deep=true</code> probes live Qdrant connectivity.</li>
+            <li><strong><code>run_workflow(...)</code></strong> <span class="ref">app.py:75-154</span>: Supports text-only, image-only, or multimodal requests (`400` if both missing). Persists uploaded images to temp files, streams `token` events for `{"diagnoser", "clarifier"}`, reads `tasks` from `workflow.aget_state(config)` to emit `{"type": "tasks", ...}`, emits `done`, and cleans up the temp file in `finally`.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-agent">
+          <h3>agent.py &mdash; LangGraph State Machine &amp; LLM Prompts</h3>
+          <ul class="kv-list">
+            <li><strong><code>AgentState</code></strong> <span class="ref">agent.py:15-36</span>: Tracks domain, vision detections, optional VLM telemetry (`needs_visual_analysis`, `vlm_status`, `image_usability`, `vlm_result`), `conversation` (`add_messages`), `db_lookup_results`, `tasks`, and `interaction_summary`.</li>
+            <li><strong>Structured Schemas</strong> <span class="ref">agent.py:44-112</span>: `DiagnosticTask` / `TaskListOutput`, `GatekeeperOutput`, and `QueryRewriteOutput`.</li>
+            <li><strong>Context Helpers</strong> <span class="ref">agent.py:609-628</span>: `get_recent_human_messages(state, limit=6)` feeds the last 6 user messages to `clarifier` and `diagnoser`; `add_vlm_disclosure` adds a short transparency header when VLM ran.</li>
+            <li><strong>Graph Wiring</strong> <span class="ref">agent.py:633-658</span>: 9-node `StateGraph` compiled with `InMemorySaver()`. Both `clarifier` and `diagnoser -> task_generator` converge into `summariser -> END`.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-vision">
+          <h3>vision_service.py &mdash; Roboflow Model Selector</h3>
+          <ul class="kv-list">
+            <li><strong><code>get_roboflow_client()</code></strong> <span class="ref">vision_service.py:14-26</span>: Lazily creates one `InferenceHTTPClient` with header-based API key auth (`InferenceConfiguration(api_key_transport="header")`).</li>
+            <li><strong><code>get_model_config(canonical_domain)</code></strong> <span class="ref">vision_service.py:29-54</span>: Maps `"home_ro"` to your Roboflow Workflow (`naresh-kumar-ww1n6` / `ro-diagnosis-model`) and `"pc_parts"` to a configured workflow or hosted `model_id`.</li>
+            <li><strong><code>extract_predictions</code> &amp; <code>detect_components</code></strong> <span class="ref">vision_service.py:79-126</span>: Extracts native Roboflow detections (`class`, `confidence`, `x`, `y`, `width`, `height`) sorted by confidence, returning `[]` on missing/unconfigured domains or errors.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-qdrant">
+          <h3>qdrant_service.py &mdash; Hybrid Vector Retrieval (Dense + BM25 RRF)</h3>
+          <ul class="kv-list">
+            <li><strong>Query Embeddings</strong> <span class="ref">qdrant_service.py:59-86</span>: `_embed_dense_query` (`gemini-embedding-001`, 768-d, `RETRIEVAL_QUERY`) + `_embed_sparse_query` (`Qdrant/bm25` `query_embed`).</li>
+            <li><strong>Hybrid Fusion Query</strong> <span class="ref">qdrant_service.py:89-118</span>: Dual `Prefetch` (`"dense"` + `"sparse"`) fused via `Fusion.RRF` and filtered on `domain`.</li>
+            <li><strong>Auto-Index Fallback &amp; Logging</strong> <span class="ref">qdrant_service.py:171-238</span>: Creates a `KEYWORD` index on `domain` automatically if missing, and logs search results to `logs/qdrant_search.log`.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-tools">
+          <h3>tools.py &mdash; Thin Interface &amp; Spatial Ordering</h3>
+          <ul class="kv-list">
+            <li><strong><code>DOMAIN_ALIASES</code> &amp; <code>canonicalize_domain</code></strong> <span class="ref">tools.py:8-27</span>: Normalizes RO aliases (`"ro"`, `"reverse_osmosis"`, `"home_ro_triage"`) to `"home_ro"`, and PC aliases (`"pc"`, `"desktop_pc"`) to `"pc_parts"`.</li>
+            <li><strong>Thin Wrappers</strong> <span class="ref">tools.py:30-47</span>: `yolo_search` &rarr; `vision_service.detect_components`; `query_db` &rarr; `qdrant_service.query_qdrant`.</li>
+            <li><strong><code>spatial_description</code></strong> <span class="ref">tools.py:50-65</span>: Sorts components top-down, left-right using `(y, x)` center coordinates.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-settings">
+          <h3>settings.py &mdash; Centralized Singleton Config</h3>
+          <ul class="kv-list">
+            <li><strong><code>Settings</code> Singleton</strong> <span class="ref">settings.py:11-83</span>: Calls `load_dotenv()` once and exposes typed Qdrant, Gemini, FastEmbed, and Roboflow settings across all modules.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-logging">
+          <h3>logging_config.py &mdash; Dual JSON-Line Loggers</h3>
+          <ul class="kv-list">
+            <li><strong><code>log_event(event_type, log_target="app", **kwargs)</code></strong> <span class="ref">logging_config.py:36-44</span>: Writes timestamped JSON lines to `logs/app.log` by default or `logs/qdrant_search.log` when `log_target="qdrant"`.</li>
+          </ul>
+        </div>
+
+        <div class="tab-panel" id="tab-seed">
+          <h3>db_setup.py &mdash; Idempotent Qdrant Seeding Script</h3>
+          <ul class="kv-list">
+            <li><strong>Idempotent Upserts</strong> <span class="ref">db_setup.py:44-151</span>: Validates dataset JSON, derives deterministic `uuid5` IDs from `domain + title`, embeds dense (`RETRIEVAL_DOCUMENT`) + sparse (`Qdrant/bm25`), and ensures a `KEYWORD` index on `domain`.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: DATA CONTRACTS -->
+    <section id="data-contracts">
+      <h2>4. Key Data Contracts (SSE &amp; Hybrid Search)</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>SSE Events Emitted by <code>/api/query</code></h3>
+          <pre>data: {"type": "token", "node": "diagnoser", "content": "..."}
+
+data: {"type": "tasks", "node": "diagnoser", "tasks": [
+  {"id": "q1", "question": "Did you open the flush valve?", "expected_user_input_type": "toggle"},
+  {"id": "q2", "question": "Enter the output TDS reading.", "expected_user_input_type": "text"}
+]}
+
+data: {"type": "done"}</pre>
+          <p style="color:var(--muted); font-size:13.5px; margin-bottom:0;">
+            Frontend serializes submitted answers back into <code>query</code> as
+            <code>(&lt;question&gt; : &lt;answer&gt; // end of &lt;id&gt;)</code> with the same <code>domain</code> and <code>uuid</code>.
+          </p>
+        </div>
+
+        <div class="card">
+          <h3>QueryRewriteOutput &rarr; Qdrant Seed Schema</h3>
+          <pre>{
+  "technical_keywords": ["bad_taste_after_service", "post_service_flush"],
+  "target_components": ["carbon_filter", "mineralizer"],
+  "semantic_query": "Water has chemical taste right after filter change."
+}</pre>
+          <p style="color:var(--muted); font-size:13.5px; margin-bottom:0;">
+            <code>Qdrant/bm25</code> keeps <code>snake_case</code> tokens intact for exact lexical matching while
+            <code>semantic_query</code> drives 768-d Gemini cosine similarity.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: HONEST ASSESSMENT -->
+    <section id="assessment">
+      <h2>5. Honest Engineering Assessment</h2>
+      <div class="grid-3">
+        <div class="card">
+          <div class="badge-good">What Is Genuinely Strong</div>
+          <ul class="kv-list">
+            <li><strong>Grounded multimodal triage:</strong> Roboflow detections + spatial layout + hybrid Qdrant RAG + optional VLM escalation prevents generic LLM guessing.</li>
+            <li><strong>Clean SSE + structured tasks:</strong> Keeping <code>task_generator</code> as its own node lets you stream clean Markdown tokens while emitting validated JSON checklist tasks at the end.</li>
+            <li><strong>Smart context handling:</strong> Combining <code>interaction_summary</code> with the last 6 human messages (plus domain priority) fixes both long-session drift and short-term amnesia across clarifier/diagnoser turns.</li>
+            <li><strong>Observable debugging:</strong> <code>logs/qdrant_search.log</code> compares retrieved chunks directly against <code>model_response</code>.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="badge-warn">Remaining Code Gotchas</div>
+          <ul class="kv-list">
+            <li><strong>Image state resets on turn 2</strong> <span class="ref">agent.py:157-169</span>: If turn 1 has a photo and turn 2 is text-only (e.g., submitting checklist answers), <code>setup_node</code> sets <code>components_identified: []</code>, clearing turn 1's detections unless preserved in state or summary.</li>
+            <li><strong>Memory is volatile</strong> <span class="ref">agent.py:654</span>: <code>InMemorySaver()</code> clears all sessions on server restart (swap to <code>SqliteSaver</code> when ready).</li>
+            <li><strong><code>diagnoser_node</code> uses <code>ainvoke</code></strong> <span class="ref">agent.py:448</span>: Verify in browser DevTools that tokens arrive incrementally vs one chunk (commented-out <code>llm.astream</code> on line 446).</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="badge-gap">Idea Risks &amp; Next Priorities</div>
+          <ul class="kv-list">
+            <li><strong>Real-world photo noise:</strong> Under-sink RO cabinets are dark and cramped; test with real phone photos early and treat YOLO detections as hints rather than proof.</li>
+            <li><strong>Safe self-learning (<code>db_staging_node</code>):</strong> Stage resolved sessions (<code>confidence_score == 1.0</code>) into a separate review queue/collection rather than auto-upserting into <code>home_ro_knowledge</code>.</li>
+            <li><strong>Mini evaluation set:</strong> 10&ndash;15 real test cases (query + photo &rarr; expected route, retrieved Qdrant title, and checklist quality) will validate the whole pipeline before demoing.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const NODE_DETAILS = {
+      setup: {
+        title: "setup_node (agent.py:137-169)",
+        reads: "state['domain'], state['metadata']['uploaded_img_path']",
+        writes: "domain, image_present, components_identified, spatial_description, VLM reset fields, tasks=[]",
+        how: "Normalizes domain via canonicalize_domain() and resets per-turn VLM/tasks state. If an image exists, runs yolo_search() via asyncio.to_thread() and formats spatial_description()."
+      },
+      gatekeeper: {
+        title: "gatekeeper_node (agent.py:171-254)",
+        reads: "domain, conversation (last HumanMessage), interaction_summary, image_present, components_identified, spatial_description",
+        writes: "confidence_score, gatekeeper_reason, model_no, needs_visual_analysis, visual_analysis_reason",
+        how: "Scores 1.0 (resolved), >= 0.75 (valid troubleshooting), or < 0.75 (clarify). Sets needs_visual_analysis=True only if an image was uploaded AND the user asked for visual inspection or pixel-level evaluation is required."
+      },
+      image_analysis: {
+        title: "image_analysis_node (agent.py:282-320)",
+        reads: "metadata['uploaded_img_path'], conversation, components_identified, spatial_description, visual_analysis_reason",
+        writes: "vlm_status, vlm_model, image_usability, vlm_result",
+        how: "Runs optional Gemini VLM inspection off the event loop when gatekeeper requests it and gemini_vlm_api_key is configured, then routes via router_after_image_analysis."
+      },
+      clarifier: {
+        title: "clarifier_node (agent.py:256-280) [Streamed via SSE]",
+        reads: "domain, gatekeeper_reason, interaction_summary, last 6 human messages, vlm_result",
+        writes: "conversation (appends AIMessage with optional VLM disclosure)",
+        how: "Triggered when confidence_score < 0.75. Uses last 6 human messages while prioritizing active domain and latest message to ask one focused follow-up question, then flows to summariser."
+      },
+      rewrite_query: {
+        title: "rewrite_query_node (agent.py:322-403)",
+        reads: "domain, components_identified, spatial_description, vlm_result, interaction_summary, conversation",
+        writes: "db_lookup_results, optimised_query",
+        how: "Uses QueryRewriteOutput to produce snake_case technical_keywords + target_components (for Qdrant/bm25) and prose semantic_query (for Gemini embeddings), then runs query_db() via asyncio.to_thread()."
+      },
+      diagnoser: {
+        title: "diagnoser_node (agent.py:406-475) [Streamed via SSE]",
+        reads: "domain, model_no, components_identified, spatial_description, last 6 human messages, interaction_summary, vlm_result, db_lookup_results",
+        writes: "conversation (appends AIMessage with optional VLM disclosure)",
+        how: "Synthesizes visual telemetry, recent messages, and Qdrant Markdown chunks into structured troubleshooting steps. Logs db_lookup_results vs model_response to logs/qdrant_search.log."
+      },
+      task_generator: {
+        title: "task_generator_node (agent.py:477-514)",
+        reads: "domain, conversation (latest AIMessage from diagnoser)",
+        writes: "tasks (List[{id, question, expected_user_input_type}])",
+        how: "Extracts 2-5 UI checklist tasks ('toggle' or 'text') from the diagnosis. Filtered out of SSE token events by app.py, then emitted as a single {'type': 'tasks'} event before 'done'."
+      },
+      summariser: {
+        title: "summariser_node (agent.py:516-566)",
+        reads: "conversation, interaction_summary",
+        writes: "interaction_summary",
+        how: "Runs after both clarifier and task_generator. Compresses previous summary + latest query + AI output into a 2-3 sentence rolling narrative."
+      },
+      db_staging: {
+        title: "db_staging_node (agent.py:568-570) [Planned Stub]",
+        reads: "state (would read domain, model_no, interaction_summary, components_identified)",
+        writes: "{} (no-op currently)",
+        how: "Triggered when confidence_score == 1.0. Intended to stage resolved diagnostic summaries to a pending review store/collection before approval into Qdrant."
+      }
+    };
+
+    const inspector = document.getElementById("node-inspector");
+    const nodeButtons = document.querySelectorAll(".node-btn");
+
+    function renderNode(key) {
+      const n = NODE_DETAILS[key];
+      inspector.innerHTML = `
+        <h3 style="margin-top:0">${n.title}</h3>
+        <ul class="kv-list">
+          <li><strong>Reads:</strong> <code>${n.reads}</code></li>
+          <li><strong>Writes:</strong> <code>${n.writes}</code></li>
+          <li><strong>Logic:</strong> ${n.how}</li>
+        </ul>
+      `;
+    }
+
+    nodeButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        nodeButtons.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderNode(btn.dataset.node);
+      });
+    });
+    renderNode("setup");
+
+    const tabButtons = document.querySelectorAll(".tab-btn");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+    tabButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tabButtons.forEach((b) => b.classList.remove("active"));
+        tabPanels.forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+  </script>
+</body>
+</html>
