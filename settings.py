@@ -83,7 +83,7 @@ class Settings:
         self.roboflow_pc_workflow_id: str = os.getenv("ROBOFLOW_PC_WORKFLOW_ID", "").strip()
         self.roboflow_pc_model_id: str = os.getenv("ROBOFLOW_PC_MODEL_ID", "").strip()
 
-        self.logging_enabled: bool = True if os.getenv("LOGGING_ENABLED","1").strip() == '1' else False 
+        self.logging_enabled: bool = os.getenv("LOGGING_ENABLED", "1").strip().lower() in {"1","true","yes","on"}
 
     def get_qdrant_collection(self, canonical_domain: str) -> Optional[str]:
         """Resolve `<canonical_domain>_knowledge` if present in configured collections."""
