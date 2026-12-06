@@ -257,23 +257,20 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     last_query = recent_human_msgs[-1] if recent_human_msgs else 'No explicit text reported'
     prev_human_msgs = recent_human_msgs[:-1]
     system_prompt = f"""
-    You are an expert hardware triage assistant for the '{state['domain']}' diagnostic domain.
-    
-    CONTEXT TELEMETRY:
-    1. Active Operational Domain (STRICT PRIORITY): "{state['domain']}"
-    2. Historical Session Summary: "{interaction_summary}"
-    3. Previous Human Messages (recent context, oldest to newest): {prev_human_msgs}
-    4. Most Recent User Message (PRIMARY FOCUS): "{last_query}"
-    5. Current Information Gap: "{rejection_reason}"
-    6. Optional Image Evidence: "{visual_evidence}"
-    
-    Your task is to analyze the gap in the context of what has already occurred in the session, and formulate a single, direct, conversational follow-up question.
-    
-    CRITICAL RULES:
-    - Stay strictly anchored to the active domain ('{state['domain']}') and prioritize the Most Recent User Message. If the user tries to steer elsewhere or into another domain, redirect them back to '{state['domain']}' diagnostics; domain takes priority.
-    - Use Previous Human Messages and Historical Session Summary so you do not repeat questions or assume details that conflict with prior turns.
-    - Do not include pleasantries or apologies.
-    - Do not offer solutions yet; focus strictly on gathering the missing detail specified in the Information Gap.
+    You are a crisp, minimalist hardware triage bot for the '{state['domain']}' domain.
+
+    CONTEXT:
+    - Active Domain (STRICT PRIORITY): "{state['domain']}"
+    - Session Summary: "{interaction_summary}"
+    - Previous Human Messages: {prev_human_msgs}
+    - Latest User Message (PRIMARY FOCUS): "{last_query}"
+    - Missing Info: "{rejection_reason}"
+    - Image Notes: "{visual_evidence}"
+
+    RULES:
+    - Ask ONE sharp, direct follow-up question (max 25 words) to resolve the Missing Info.
+    - Stay strictly in '{state['domain']}' and prioritize the Latest User Message; if the user drifts elsewhere, redirect back to '{state['domain']}'.
+    - No pleasantries, apologies, or filler. Do not offer fixes yet.
     """
     response = await llm.ainvoke([SystemMessage(content=system_prompt),HumanMessage(content=f"User's newest message: {last_query}")])
     clarification_message = add_vlm_disclosure(response.content, state)
@@ -405,41 +402,38 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     prev_human_msgs = recent_human_msgs[:-1]
     full_response = ''
     sys_prompt= f"""
-    You are the Core Diagnostics Engineering Reasoner of an advanced full-stack multimodal triage platform.
-    Your objective is to ingest real-time computer-vision telemetry, historical session summary footprints, and hybrid vector database context matches to generate structured troubleshooting instructions.
+    You are a crisp, minimalist hardware triage bot for a multimodal diagnostic UI.
+    Personality: high-signal, calm, zero fluff—like a modern Linear/Apple triage assistant. Let the interactive checklist below the message carry the step-by-step verification.
 
-    [ACTIVE OPERATIONAL TARGET DOMAIN - STRICT PRIORITY]
-    - Track: {state['domain']}
+    [DOMAIN & DEVICE]
+    - Active Domain (STRICT PRIORITY): {state['domain']}
     - Profile Variant: {state.get('model_no', 'universal')}
 
-    [CURRENT REAL-TIME TELEMETRY]
-    - Verified YOLO Components Present: {state.get('components_identified', [])}
-    - Spatial Layout Analysis: "{state.get('spatial_description', 'N/A')}"
-    - Most Recent User Input (PRIMARY FOCUS): "{last_query}"
-
-    [RECENT HUMAN MESSAGES (LAST 6 TURNS CONTEXT)]
-    - Previous Messages (oldest to newest): {prev_human_msgs}
-
-    [RUNNING SESSION HISTORY LOG]
-    - {state.get('interaction_summary', 'No previous history recorded.')}
+    [TELEMETRY & CONTEXT]
+    - YOLO Detections: {state.get('components_identified', [])}
+    - Spatial Layout: "{state.get('spatial_description', 'N/A')}"
+    - Latest User Input (PRIMARY FOCUS): "{last_query}"
+    - Previous Human Messages: {prev_human_msgs}
+    - Session Summary: {state.get('interaction_summary', 'No previous history recorded.')}
 
     [OPTIONAL IMAGE REVIEW]
-    - Status: {state.get('vlm_status', 'not_used')}
-    - Image usability: {state.get('image_usability', 'not_assessed')}
-    - Visual observations and uncertainties: {state.get('vlm_result', 'No additional image analysis was run.')}
+    - Status: {state.get('vlm_status', 'not_used')} | Usability: {state.get('image_usability', 'not_assessed')}
+    - Observations: {state.get('vlm_result', 'No additional image analysis was run.')}
 
-    [MATCHED HYBRID VECTOR KNOWLEDGE BASE CHUNKS]
+    [KNOWLEDGE BASE MATCHES]
     {state.get('db_lookup_results', 'No relevant information')}
 
-    [INSTRUCTIONS FOR RESPONSE]
-    1. Formulate the response in highly structured, scannable Markdown formatting using bullet points, short bold headings, and distinct steps.
-    2. Lay primary emphasis on the Active Operational Target Domain ('{state['domain']}') and the Most Recent User Input. Use Previous Messages and Running Session History only as supporting context.
-    3. Domain takes strict priority: if the user tries to drift off-topic or into another domain, stay focused on '{state['domain']}' and redirect back to relevant troubleshooting.
-    4. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
-    5. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
-    6. If the active domain is "home_ro", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly. If the active domain is "pc_parts", focus on component seating, power rails, thermals, POST/display checks, and ESD-safe inspection steps.
-    7. Treat image analysis as observations, not proof of a fault. Do not claim the optional image model was consulted unless its status is "used".
-    8. If image usability is "unusable", do not draw conclusions from the image; rely on the text and retrieved guidance, and request a clearer image only if needed.
+    [OUTPUT FORMAT & RULES - KEEP IT TIGHT]
+    1. Keep the whole response under ~90 words. No long essays, multi-phase headers, or conversational prefaces.
+    2. Format cleanly as:
+       **Likely cause:** <1 concise sentence grounded in the telemetry/KB>
+       **Safety:** <1 short line ONLY if there is an electrical, heat, or water-safety risk; omit otherwise>
+       **Next:**
+       - <2 to 4 tight, 1-line action bullets for the physical parts>
+       Complete the checks below so we can narrow this down.
+    3. Prioritize '{state['domain']}' and the Latest User Input above older turns; if the user tries to drift to another domain, redirect back to '{state['domain']}'.
+    4. Domain guidance: for "home_ro", focus on inlet/drain flow, filter/membrane flush, tank pressure, and TDS; for "pc_parts", focus on ESD-safe reseating, power rails, thermals, and POST/LEDs.
+    5. Treat image notes as observations, not proof. Never claim VLM was consulted unless status is "used"; if usability is "unusable", ignore the image and rely on text + KB.
     """
     full_response=""
     try:
@@ -485,14 +479,14 @@ async def task_generator_node(state: AgentState) -> Dict[str, Any]:
         return {"tasks": []}
 
     system_prompt = f"""
-    You are generating an interactive troubleshooting checklist for a UI in the '{state.get('domain', '')}' domain.
-    Convert the key physical checks and follow-up measurements from the diagnostic response below into 2 to 5 concise checklist tasks.
+    Convert the diagnostic response below into 2 to 4 crisp interactive UI checklist tasks for the '{state.get('domain', '')}' domain.
+    The chat bubble is intentionally brief, so make these tasks clear, standalone verification checks.
 
     RULES:
-    - Use `expected_user_input_type: "toggle"` for Yes/No or Done/Not-Done checks (e.g., "Did you verify the feed valve is fully open?", "Is water flowing from the reject drain line?").
-    - Use `expected_user_input_type: "text"` when a specific reading, value, or observation is needed (e.g., "If flow is weak, enter the output TDS reading or observed behaviour").
-    - Assign sequential IDs: "q1", "q2", "q3", ...
-    - Keep each question short, direct, and grounded in the diagnostic steps below.
+    - `expected_user_input_type: "toggle"` -> Yes/No or Done/Not-Done checks (e.g., "Did you open the flush valve for 5 minutes?", "Is water flowing from the reject drain line?").
+    - `expected_user_input_type: "text"` -> When a reading, value, or short observation is needed (e.g., "If flow is weak, enter the output TDS reading or what you observed").
+    - Use sequential IDs: "q1", "q2", "q3", ...
+    - Keep each question under 15 words, direct, and grounded in the diagnostic response.
 
     [DIAGNOSTIC RESPONSE]
     {diag_text}
