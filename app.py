@@ -60,14 +60,18 @@ async def health_check(
 
     if deep:
         try:
-            def _probe_qdrant() -> bool:
-                client, collection = get_qdrant_client()
-                return bool(client.collection_exists(collection))
+            def _probe_qdrant() -> dict[str, bool]:
+                client, _ = get_qdrant_client()
+                return {
+                    col: bool(client.collection_exists(col))
+                    for col in settings.qdrant_collections
+                }
 
-            collection_ready = await asyncio.to_thread(_probe_qdrant)
+            collection_states = await asyncio.to_thread(_probe_qdrant)
             checks["qdrant_connected"] = True
-            checks["qdrant_collection_exists"] = collection_ready
-            if not collection_ready:
+            checks["qdrant_collections"] = collection_states
+            checks["qdrant_collection_exists"] = all(collection_states.values()) if collection_states else False
+            if not checks["qdrant_collection_exists"]:
                 status_value = "degraded"
                 http_status = 503
         except Exception as exc:
@@ -80,6 +84,7 @@ async def health_check(
         "status": status_value,
         "timestamp": datetime.now().astimezone().isoformat(),
         "collection": settings.qdrant_collection,
+        "collections": settings.qdrant_collections,
         "checks": checks,
     }
     return JSONResponse(content=payload, status_code=http_status)

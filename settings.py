@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from threading import Lock
-from typing import Optional
+from typing import List, Optional
 
 from dotenv import load_dotenv
 
@@ -41,6 +41,13 @@ class Settings:
         ).strip()
         self.qdrant_api_key: Optional[str] = os.getenv("QDRANT_API_KEY", "").strip() or None
         self.qdrant_collection: str = os.getenv("QDRANT_COLLECTION", "home_ro_knowledge").strip()
+        raw_collections = os.getenv("QDRANT_COLLECTIONS", "").strip()
+        if raw_collections:
+            self.qdrant_collections: List[str] = [
+                col.strip() for col in raw_collections.split(",") if col.strip()
+            ]
+        else:
+            self.qdrant_collections = [self.qdrant_collection] if self.qdrant_collection else []
 
         # Gemini LLM & dense embedding configuration
         self.gemini_api_key: str = (
@@ -77,6 +84,13 @@ class Settings:
         self.roboflow_pc_model_id: str = os.getenv("ROBOFLOW_PC_MODEL_ID", "").strip()
 
         self.logging_enabled: bool = True if os.getenv("LOGGING_ENABLED","1").strip() == '1' else False 
+
+    def get_qdrant_collection(self, canonical_domain: str) -> Optional[str]:
+        """Resolve `<canonical_domain>_knowledge` if present in configured collections."""
+        target = f"{canonical_domain}_knowledge"
+        if target in self.qdrant_collections:
+            return target
+        return None
 
     def reload(self) -> Settings:
         """Reload configuration from environment variables and .env."""

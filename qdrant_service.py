@@ -20,7 +20,7 @@ _gemini_client: Optional[genai.Client] = None
 _sparse_model: Optional[SparseTextEmbedding] = None
 
 
-def get_qdrant_client() -> tuple[QdrantClient, str]:
+def get_qdrant_client(canonical_domain: Optional[str] = None) -> tuple[QdrantClient, str]:
     global _qdrant_client
     if not settings.qdrant_url:
         raise RuntimeError(
@@ -33,6 +33,14 @@ def get_qdrant_client() -> tuple[QdrantClient, str]:
                     url=settings.qdrant_url,
                     api_key=settings.qdrant_api_key,
                 )
+    if canonical_domain:
+        collection = settings.get_qdrant_collection(canonical_domain)
+        if not collection:
+            raise RuntimeError(
+                f"No Qdrant collection configured for domain '{canonical_domain}'. "
+                f"Expected '{canonical_domain}_knowledge' in QDRANT_COLLECTIONS."
+            )
+        return _qdrant_client, collection
     return _qdrant_client, settings.qdrant_collection
 
 
@@ -156,7 +164,7 @@ def query_qdrant(
         return "No search query terms provided for knowledge-base lookup."
 
     try:
-        client, collection = get_qdrant_client()
+        client, collection = get_qdrant_client(canonical_domain)
         dense_vector = _embed_dense_query(dense_input)
         sparse_vector = _embed_sparse_query(sparse_input)
         domain_filter = models.Filter(

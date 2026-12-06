@@ -19,6 +19,7 @@ DOMAIN_ALIASES: Dict[str, str] = {
     "pc_hardware": "pc_parts",
     "desktop_pc": "pc_parts",
     "computer_hardware": "pc_parts",
+    "automotive" : "automotive"
 }
 
 
