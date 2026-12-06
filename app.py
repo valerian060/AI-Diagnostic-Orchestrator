@@ -8,7 +8,7 @@ from fastapi import FastAPI,HTTPException,Form,UploadFile,File,Query
 from fastapi.responses import JSONResponse,StreamingResponse
 from pydantic import BaseModel,Field
 from agent import workflow,AgentState
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessageChunk,HumanMessage
 from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from settings import settings
@@ -24,6 +24,17 @@ class UserRequest(BaseModel):
     image_path: Optional[str] = Field(None, description="Local or cloud storage path for the uploaded telemetry image.")
 '''
 app = FastAPI()
+
+NODE_STATUS_LABELS = {
+    "setup": "Running vision detection...",
+    "gatekeeper": "Evaluating query & domain...",
+    "image_analysis": "Escalating to VLM image analysis...",
+    "clarifier": "Clarifying...",
+    "rewrite_query": "Searching knowledge base...",
+    "diagnoser": "Diagnosing...",
+    "task_generator": "Generating tasks...",
+    "summariser": "Finalizing...",
+}
 
 app.add_middleware(
     CORSMiddleware,
@@ -105,29 +116,68 @@ async def run_workflow(
     }
     config = {"configurable": {"thread_id":uuid}}
 
-    try:
-        stream = await workflow.astream_events(init_state,config,version="v3" )  # type: ignore
-    except Exception as e:
-        if image_path and os.path.exists(image_path):
-            os.remove(image_path)
-        raise HTTPException(status_code=500, detail=f"Graph initialization failed: {str(e)}")
-    
     async def event_generator():
         try:
-            async for message in stream.messages:
-                if message._node not in {"diagnoser", "clarifier"}:
+            streamed_nodes: set[str] = set()
+            tasks: list = []
+
+            async for mode, chunk in workflow.astream(
+                init_state, # type: ignore
+                config,  # type: ignore
+                stream_mode=["messages", "tasks"],
+            ):
+                if mode == "tasks" and isinstance(chunk, dict):
+                    node_name = chunk.get("name")
+                    if "input" in chunk and node_name in NODE_STATUS_LABELS:
+                        yield (
+                            f"data: {json.dumps({
+                                'type': 'status',
+                                'node': node_name,
+                                'label': NODE_STATUS_LABELS[node_name],
+                            })}\n\n"
+                        )
+                    elif "result" in chunk and node_name == "task_generator":
+                        result = chunk.get("result") or {}
+                        if isinstance(result, dict):
+                            tasks = result.get("tasks") or []
                     continue
-                if message._text_acc: #bruh ts was hell (sending whole message after sending tokens)
-                    continue
-            
-                async for token in message.text:
-                    yield (
-                        f"data: {json.dumps({
-                            'type': 'token',
-                            'node': message._node,
-                            'content': token
-                        })}\n\n"
-                    )
+
+                if mode == "messages" and isinstance(chunk, tuple) and len(chunk) == 2:
+                    msg, meta = chunk
+                    node_name = (meta or {}).get("langgraph_node")
+                    if node_name not in {"diagnoser", "clarifier"}:
+                        continue
+
+                    if isinstance(msg, AIMessageChunk):
+                        text = msg.text if hasattr(msg, "text") else str(msg.content or "")
+                        if text:
+                            streamed_nodes.add(node_name)
+                            yield (
+                                f"data: {json.dumps({
+                                    'type': 'token',
+                                    'node': node_name,
+                                    'content': text,
+                                })}\n\n"
+                            )
+                    elif node_name not in streamed_nodes:
+                        text = msg.text if hasattr(msg, "text") else str(msg.content or "")
+                        if text:
+                            yield (
+                                f"data: {json.dumps({
+                                    'type': 'token',
+                                    'node': node_name,
+                                    'content': text,
+                                })}\n\n"
+                            )
+
+            if tasks:
+                yield (
+                    f"data: {json.dumps({
+                        'type': 'tasks',
+                        'node': 'diagnoser',
+                        'tasks': tasks
+                    })}\n\n"
+                )
 
             yield "data: {\"type\":\"done\"}\n\n"
         finally:

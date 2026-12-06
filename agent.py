@@ -1,7 +1,7 @@
 from langgraph.graph import StateGraph,START,END,add_messages
 from langchain_core.messages import BaseMessage,SystemMessage,HumanMessage,AIMessage,AIMessageChunk
 from langgraph.checkpoint.memory import InMemorySaver
-from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator
+from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator,Literal
 from tools import analyze_image_with_vlm,query_db,yolo_search,spatial_description,canonicalize_domain
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel,Field
@@ -32,6 +32,7 @@ class AgentState(TypedDict):
     resolved: bool
     model_no : str
     optimised_query : str
+    tasks: List[Dict[str, Any]]
 
 '''class DiagnosticOutput(BaseModel):
     user_response: str = Field(
@@ -40,6 +41,26 @@ class AgentState(TypedDict):
     updated_summary: str = Field(
         description="An updated, concise running history log of what has been observed, tried, and discussed during the session so far."
     )'''
+
+class DiagnosticTask(BaseModel):
+    id: str = Field(description="Short sequential ID such as 'q1', 'q2', 'q3'.")
+    question: str = Field(
+        description="A clear, actionable checklist step or verification question for the user."
+    )
+    expected_user_input_type: Literal["toggle", "text"] = Field(
+        description=(
+            "'toggle' for Yes/No or Done/Not-Done checklist items; "
+            "'text' when the user should enter a value, reading, or brief observation."
+        )
+    )
+
+
+class TaskListOutput(BaseModel):
+    tasks: List[DiagnosticTask] = Field(
+        default_factory=list,
+        description="2 to 5 actionable checklist tasks derived from the diagnostic response."
+    )
+
 
 class GatekeeperOutput(BaseModel):
     confidence_score: float = Field(
@@ -131,7 +152,8 @@ async def setup_node(state : AgentState) -> Dict[str,Any]:
             'vlm_status': 'not_used',
             'vlm_model': '',
             'image_usability': 'not_assessed',
-            'vlm_result': ''
+            'vlm_result': '',
+            'tasks': []
         }
 
     return {
@@ -144,7 +166,8 @@ async def setup_node(state : AgentState) -> Dict[str,Any]:
         'vlm_status': 'not_used',
         'vlm_model': '',
         'image_usability': 'not_assessed',
-        'vlm_result': ''
+        'vlm_result': '',
+        'tasks': []
     }
 
 async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
@@ -188,9 +211,10 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     - If an image was submitted but Fresh YOLO Detections is empty, explicitly state in your reasoning that no useful components were detected in the submitted image. Do not treat the empty detections alone as a domain mismatch; evaluate the user's text independently. If the text needs visual details that were not detected, assign a score < 0.75 and ask for a clearer or relevant image.
 
     [OPTIONAL IMAGE-REASONING DECISION]
-    - Set `needs_visual_analysis` to true only when an uploaded image is relevant and the user asks for visual evidence beyond component labels/layout (for example, reading a visible label or describing a visible connection/condition).
-    - A detection by itself is not a reason to call another model. A relevant image may still be worth reviewing when detections are empty.
-    - Set it to false when there is no image or when the text and existing detections are enough for ordinary troubleshooting.
+    - Set `needs_visual_analysis` to `true` ONLY when `User Submitted Image` is `True` AND at least one of these holds:
+      1. The user explicitly instructs or asks you to inspect/evaluate the image (e.g., "look at this photo", "read this label", "check if this connection looks right").
+      2. You judge that this specific diagnostic turn genuinely requires visual evaluation of the image pixels beyond YOLO component labels and spatial layout (e.g., inspecting leaks, physical damage, discoloration, wiring/tubing condition, or relevant image with empty YOLO detections).
+    - Otherwise, set `needs_visual_analysis` to `false`. Do not escalate when there is no image or when text + YOLO detections are already sufficient.
     - You have not seen the image pixels. Do not claim that the image is clear, usable, or proves a fault; the optional image model will assess usability if called.
     """
     try:
@@ -229,20 +253,25 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     rejection_reason = state.get("gatekeeper_reason") or "The query parameters fell outside the operational domain boundary."
     interaction_summary = state.get("interaction_summary") or "No prior troubleshooting history recorded for this session."
     visual_evidence = state.get("vlm_result") or "No additional image analysis was run."
-    msgs = [msg for msg in state['conversation'] if isinstance(msg,HumanMessage)]
-    last_query = msgs[-1].content if msgs else 'No explicit text reported'
+    recent_human_msgs = get_recent_human_messages(state, limit=6)
+    last_query = recent_human_msgs[-1] if recent_human_msgs else 'No explicit text reported'
+    prev_human_msgs = recent_human_msgs[:-1]
     system_prompt = f"""
     You are an expert hardware triage assistant for the '{state['domain']}' diagnostic domain.
     
     CONTEXT TELEMETRY:
-    1. Historical Session Summary: "{interaction_summary}"
-    2. Current Information Gap: "{rejection_reason}"
-    3. Optional Image Evidence: "{visual_evidence}"
+    1. Active Operational Domain (STRICT PRIORITY): "{state['domain']}"
+    2. Historical Session Summary: "{interaction_summary}"
+    3. Previous Human Messages (recent context, oldest to newest): {prev_human_msgs}
+    4. Most Recent User Message (PRIMARY FOCUS): "{last_query}"
+    5. Current Information Gap: "{rejection_reason}"
+    6. Optional Image Evidence: "{visual_evidence}"
     
     Your task is to analyze the gap in the context of what has already occurred in the session, and formulate a single, direct, conversational follow-up question.
     
     CRITICAL RULES:
-    - Do not repeat questions or assume details that conflict with the Historical Session Summary.
+    - Stay strictly anchored to the active domain ('{state['domain']}') and prioritize the Most Recent User Message. If the user tries to steer elsewhere or into another domain, redirect them back to '{state['domain']}' diagnostics; domain takes priority.
+    - Use Previous Human Messages and Historical Session Summary so you do not repeat questions or assume details that conflict with prior turns.
     - Do not include pleasantries or apologies.
     - Do not offer solutions yet; focus strictly on gathering the missing detail specified in the Information Gap.
     """
@@ -371,21 +400,25 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     log_event('node_enter',node = "diagnoser_node")
 
 
-    user_msgs = [msg.content for msg in state['conversation'] if isinstance(msg,HumanMessage)]
-    last_query = user_msgs[-1] if user_msgs else "No explicit text reported."
+    recent_human_msgs = get_recent_human_messages(state, limit=6)
+    last_query = recent_human_msgs[-1] if recent_human_msgs else "No explicit text reported."
+    prev_human_msgs = recent_human_msgs[:-1]
     full_response = ''
     sys_prompt= f"""
     You are the Core Diagnostics Engineering Reasoner of an advanced full-stack multimodal triage platform.
     Your objective is to ingest real-time computer-vision telemetry, historical session summary footprints, and hybrid vector database context matches to generate structured troubleshooting instructions.
 
-    [ACTIVE OPERATIONAL TARGET DOMAIN]
+    [ACTIVE OPERATIONAL TARGET DOMAIN - STRICT PRIORITY]
     - Track: {state['domain']}
     - Profile Variant: {state.get('model_no', 'universal')}
 
     [CURRENT REAL-TIME TELEMETRY]
     - Verified YOLO Components Present: {state.get('components_identified', [])}
     - Spatial Layout Analysis: "{state.get('spatial_description', 'N/A')}"
-    - Latest User Input: "{last_query}"
+    - Most Recent User Input (PRIMARY FOCUS): "{last_query}"
+
+    [RECENT HUMAN MESSAGES (LAST 6 TURNS CONTEXT)]
+    - Previous Messages (oldest to newest): {prev_human_msgs}
 
     [RUNNING SESSION HISTORY LOG]
     - {state.get('interaction_summary', 'No previous history recorded.')}
@@ -400,11 +433,13 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
 
     [INSTRUCTIONS FOR RESPONSE]
     1. Formulate the response in highly structured, scannable Markdown formatting using bullet points, short bold headings, and distinct steps.
-    2. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
-    3. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
-    4. If the active domain is "home_ro", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly. If the active domain is "pc_parts", focus on component seating, power rails, thermals, POST/display checks, and ESD-safe inspection steps.
-    5. Treat image analysis as observations, not proof of a fault. Do not claim the optional image model was consulted unless its status is "used".
-    6. If image usability is "unusable", do not draw conclusions from the image; rely on the text and retrieved guidance, and request a clearer image only if needed.
+    2. Lay primary emphasis on the Active Operational Target Domain ('{state['domain']}') and the Most Recent User Input. Use Previous Messages and Running Session History only as supporting context.
+    3. Domain takes strict priority: if the user tries to drift off-topic or into another domain, stay focused on '{state['domain']}' and redirect back to relevant troubleshooting.
+    4. Focus heavily on practical steps the user can perform right now on the physical parts verified by the YOLO tags or matching context.
+    5. Keep the tone completely objective, authoritative, and direct. Avoid conversational prefaces like "Based on the image..." or "Here are your steps:".
+    6. If the active domain is "home_ro", format solutions to troubleshoot mechanical plumbing pathways, filtration pressures, flow rates, and membrane flushing steps clearly. If the active domain is "pc_parts", focus on component seating, power rails, thermals, POST/display checks, and ESD-safe inspection steps.
+    7. Treat image analysis as observations, not proof of a fault. Do not claim the optional image model was consulted unless its status is "used".
+    8. If image usability is "unusable", do not draw conclusions from the image; rely on the text and retrieved guidance, and request a clearer image only if needed.
     """
     full_response=""
     try:
@@ -438,6 +473,45 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     except Exception as e:
         log_event('error', error=f"Heavy LLM Stream Failed: {str(e)}")
         return {'conversation' : [AIMessage(content='The diagnostic engine experienced a connection timeout. Please try again.')]}
+
+async def task_generator_node(state: AgentState) -> Dict[str, Any]:
+    """Generate structured UI checklist tasks from the latest diagnoser response."""
+    log_event('node_enter', node="task_generator_node")
+
+    messages = state.get("conversation", [])
+    ai_messages = [m for m in messages if isinstance(m, AIMessage)]
+    diag_text = content_to_text(ai_messages[-1].content) if ai_messages else ""
+    if not diag_text or "connection timeout" in diag_text.lower():
+        return {"tasks": []}
+
+    system_prompt = f"""
+    You are generating an interactive troubleshooting checklist for a UI in the '{state.get('domain', '')}' domain.
+    Convert the key physical checks and follow-up measurements from the diagnostic response below into 2 to 5 concise checklist tasks.
+
+    RULES:
+    - Use `expected_user_input_type: "toggle"` for Yes/No or Done/Not-Done checks (e.g., "Did you verify the feed valve is fully open?", "Is water flowing from the reject drain line?").
+    - Use `expected_user_input_type: "text"` when a specific reading, value, or observation is needed (e.g., "If flow is weak, enter the output TDS reading or observed behaviour").
+    - Assign sequential IDs: "q1", "q2", "q3", ...
+    - Keep each question short, direct, and grounded in the diagnostic steps below.
+
+    [DIAGNOSTIC RESPONSE]
+    {diag_text}
+    """
+
+    task_llm = llm.with_structured_output(TaskListOutput)
+    try:
+        result = cast(
+            TaskListOutput,
+            await task_llm.ainvoke([
+                SystemMessage(content=system_prompt),
+                HumanMessage(content="Generate the checklist tasks now.")
+            ])
+        )
+        return {"tasks": [task.model_dump() for task in result.tasks]}
+    except Exception as exc:
+        log_event('error', source="task_generator_node", error=str(exc))
+        return {"tasks": []}
+
 
 async def summariser_node(state : AgentState) -> Dict[str,Any]:
     '''Runs sequentially after the stream finishes to compile histories'''
@@ -531,6 +605,16 @@ def content_to_text(content) ->str:
 
     return str(content)
 
+
+def get_recent_human_messages(state: AgentState, limit: int = 6) -> List[str]:
+    """Return up to the last `limit` human message strings in chronological order."""
+    msgs = [
+        content_to_text(msg.content)
+        for msg in state.get("conversation", [])
+        if isinstance(msg, HumanMessage)
+    ]
+    return msgs[-limit:]
+
 def add_vlm_disclosure(content: Any, state: AgentState) -> str:
     response_text = content_to_text(content)
     if state.get("vlm_status") != "used":
@@ -553,6 +637,7 @@ graph.add_node('image_analysis', image_analysis_node)
 graph.add_node('clarifier',clarifier_node)
 graph.add_node('rewrite_query',rewrite_query_node)
 graph.add_node('diagnoser',diagnoser_node)
+graph.add_node('task_generator',task_generator_node)
 graph.add_node('summariser',summariser_node)
 graph.add_node('db_staging',db_staging_node)
 graph.add_edge(START,'setup')
@@ -562,7 +647,8 @@ graph.add_conditional_edges('image_analysis',router_after_image_analysis,{'to_cl
 graph.add_edge('clarifier','summariser')
 graph.add_edge('rewrite_query','diagnoser')
 graph.add_edge('db_staging',END)
-graph.add_conditional_edges('diagnoser',lambda state:'done',{'done':'summariser'})
+graph.add_edge('diagnoser','task_generator')
+graph.add_edge('task_generator','summariser')
 graph.add_edge('summariser',END)
 
 checkpointer = InMemorySaver()
