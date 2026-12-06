@@ -561,7 +561,11 @@ async def summariser_node(state : AgentState) -> Dict[str,Any]:
 
 async def db_staging_node(state : AgentState) -> Dict[str,Any]:
     '''Stages Resolved Diagnostics to the DB for review'''
-    return {}
+    return {
+        "conversation": [
+            AIMessage(content="Glad to help! Let me know if anything else comes up.")
+        ]
+    }
 
 def router(state : AgentState) -> str:
     '''

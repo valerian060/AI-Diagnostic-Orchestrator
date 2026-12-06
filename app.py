@@ -33,6 +33,7 @@ NODE_STATUS_LABELS = {
     "rewrite_query": "Searching knowledge base...",
     "diagnoser": "Diagnosing...",
     "task_generator": "Generating tasks...",
+    "db_staging": "Wrapping up...",
     "summariser": "Finalizing...",
 }
 
@@ -150,7 +151,7 @@ async def run_workflow(
                 if mode == "messages" and isinstance(chunk, tuple) and len(chunk) == 2:
                     msg, meta = chunk
                     node_name = (meta or {}).get("langgraph_node")
-                    if node_name not in {"diagnoser", "clarifier"}:
+                    if node_name not in {"diagnoser", "clarifier", "db_staging"}:
                         continue
 
                     if isinstance(msg, AIMessageChunk):
