@@ -1,14 +1,15 @@
 from langgraph.graph import StateGraph,START,END,add_messages
+from langgraph.config import get_stream_writer
 from langchain_core.messages import BaseMessage,SystemMessage,HumanMessage,AIMessage,AIMessageChunk
 from langgraph.checkpoint.memory import InMemorySaver
 from typing import List,TypedDict,Optional,Dict,Any,Annotated,cast,AsyncGenerator,Literal
 from tools import analyze_image_with_vlm,query_db,yolo_search,spatial_description,canonicalize_domain
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel,Field
 from google.genai.errors import APIError
 import httpx
 from logging_config import log_event
 from settings import settings
+from llm_loader import load_llm
 import asyncio
 
 
@@ -67,8 +68,8 @@ class GatekeeperOutput(BaseModel):
         description=(
             "An evaluation score between 0.0 and 1.0.\n"
             "- 1.0: Explicit confirmation that the problem has been resolved, fixed, or is working now.\n"
-            "- >= 0.75: The input query and visual components align with troubleshooting the active domain track.\n"
-            "- < 0.75: It is a domain mismatch, blurry image, or completely irrelevant chat."
+            "- >= 0.75: The latest user turn contains a domain-related troubleshooting request or clear diagnostic evidence.\n"
+            "- < 0.75: The latest turn is only a greeting, acknowledgment, vague statement, domain mismatch, or irrelevant chat."
         ),
         ge=0.0,
         le=1.0
@@ -119,11 +120,7 @@ class QueryRewriteOutput(BaseModel):
     )
 
 
-llm = ChatGoogleGenerativeAI(
-    model=settings.gemini_llm_model,
-    temperature=0.0,
-    **({"api_key": settings.gemini_api_key} if settings.gemini_api_key else {}),
-)
+llm = load_llm()
 '''
 [START] -> setup_node -> gatekeeper_node
                             ├─ score == 1.0 -> db_staging_node -> END
@@ -172,10 +169,10 @@ async def setup_node(state : AgentState) -> Dict[str,Any]:
 
 async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     '''Gatekeeper node finds confidence score'''
-    gatekeeper_llm = llm.with_structured_output(GatekeeperOutput)
-
     user_msgs = [m.content for m in state["conversation"] if isinstance(m, HumanMessage)]
     last_query = user_msgs[-1] if user_msgs else "No explicit text reported."
+
+    gatekeeper_llm = llm.with_structured_output(GatekeeperOutput)
     
     # Grab our rolling memory log to prevent token drift while maintaining full context
     past_summary = state.get("interaction_summary") or "No previous context recorded."
@@ -206,8 +203,10 @@ async def gatekeeper_node(state : AgentState) -> Dict[str,Any]:
     
     [EVALUATION RULES]
     - **Resolution Detected (Score = 1.0):** If the user explicitly confirms that their hardware issue is resolved, fixed, or working now (e.g., "that fixed it!", "it works now", "solved", "the light turned green"), you MUST bypass normal routing scoring and assign a confidence_score of EXACTLY 1.0.
-    - **Active Troubleshooting (Score >= 0.75):** If the issue is not yet resolved, but the user query or computer-vision inputs naturally align with troubleshooting the active hardware domain track, assign a score >= 0.75.
-    - **Ambiguous / Out-of-Bounds (Score < 0.75):** Assign a score < 0.75 if the user input is vague, irrelevant, represents a domain mismatch, or if image features are uninterpretable.
+    - Judge diagnostic intent from the LATEST USER INQUIRY. Use the previous conversation summary only to interpret references or identify an explicit resolution; prior domain context alone is not evidence that the current turn is a troubleshooting request.
+    - **Active Troubleshooting (Score >= 0.75):** Assign a score >= 0.75 only when the latest turn reports a hardware symptom, asks a domain-related diagnostic/troubleshooting question, or provides relevant visual evidence that clearly calls for diagnosis.
+    - **Greeting / No Current Issue (Score < 0.75):** Greetings, acknowledgments, small talk, and vague statements without a symptom or diagnostic request MUST receive a score < 0.75, even if the active domain or prior conversation concerns that hardware. For example, "hi" alone is not a troubleshooting request.
+    - **Ambiguous / Out-of-Bounds (Score < 0.75):** Assign a score < 0.75 for vague or irrelevant input, a domain mismatch, or uninterpretable image features. Do not assign >= 0.75 solely because the domain is relevant, prior context mentions the hardware, or component detections are present.
     - If an image was submitted but Fresh YOLO Detections is empty, explicitly state in your reasoning that no useful components were detected in the submitted image. Do not treat the empty detections alone as a domain mismatch; evaluate the user's text independently. If the text needs visual details that were not detected, assign a score < 0.75 and ask for a clearer or relevant image.
 
     [OPTIONAL IMAGE-REASONING DECISION]
@@ -272,8 +271,16 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     - Stay strictly in '{state['domain']}' and prioritize the Latest User Message; if the user drifts elsewhere, redirect back to '{state['domain']}'.
     - No pleasantries, apologies, or filler. Do not offer fixes yet.
     """
-    response = await llm.ainvoke([SystemMessage(content=system_prompt),HumanMessage(content=f"User's newest message: {last_query}")])
-    clarification_message = add_vlm_disclosure(response.content, state)
+    response_text = ""
+    disclosure = stream_vlm_disclosure("clarifier", state)
+    async for chunk in llm.astream(
+        [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=f"User's newest message: {last_query}"),
+        ]
+    ):
+        response_text += content_to_text(chunk.content)
+    clarification_message = disclosure + response_text
     return {
         "conversation": [AIMessage(content=clarification_message)]
     }
@@ -297,15 +304,16 @@ async def image_analysis_node(state: AgentState) -> Dict[str, Any]:
             metadata.get("uploaded_img_mime_type"),
             state.get("visual_analysis_reason", ""),
         )
+        model_name = result.model_name or settings.gemini_vlm_model
         log_event(
             "image_vlm_completed",
             domain=state.get("domain", ""),
-            model=settings.gemini_vlm_model,
+            model=model_name,
             image_usability=result.image_usability,
         )
         return {
             "vlm_status": "used",
-            "vlm_model": settings.gemini_vlm_model,
+            "vlm_model": model_name,
             "image_usability": result.image_usability,
             "vlm_result": result.model_dump_json(),
         }
@@ -400,7 +408,6 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     recent_human_msgs = get_recent_human_messages(state, limit=6)
     last_query = recent_human_msgs[-1] if recent_human_msgs else "No explicit text reported."
     prev_human_msgs = recent_human_msgs[:-1]
-    full_response = ''
     sys_prompt= f"""
     You are a crisp, minimalist hardware triage bot for a multimodal diagnostic UI.
     Personality: high-signal, calm, zero fluff—like a modern Linear/Apple triage assistant. Let the interactive checklist below the message carry the step-by-step verification.
@@ -435,12 +442,25 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     4. Domain guidance: for "home_ro", focus on inlet/drain flow, filter/membrane flush, tank pressure, and TDS; for "pc_parts", focus on ESD-safe reseating, power rails, thermals, and POST/LEDs.
     5. Treat image notes as observations, not proof. Never claim VLM was consulted unless status is "used"; if usability is "unusable", ignore the image and rely on text + KB.
     """
-    full_response=""
+    disclosure = ""
+    full_response = ""
+    streamed_content = False
     try:
-        #async for chunk in llm.astream([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")]):
-            #full_response+=content_to_text(chunk.content)
-        full_response = await llm.ainvoke([SystemMessage(content=sys_prompt),HumanMessage(content="Analyze the current telemetry and database context to resolve this user issue.")])
-        response_text = add_vlm_disclosure(full_response.content, state)
+        disclosure = stream_vlm_disclosure("diagnoser", state)
+        async for chunk in llm.astream(
+            [
+                SystemMessage(content=sys_prompt),
+                HumanMessage(
+                    content="Analyze the current telemetry and database context to resolve this user issue."
+                ),
+            ]
+        ):
+            chunk_text = content_to_text(chunk.content)
+            if chunk_text:
+                streamed_content = True
+                full_response += chunk_text
+
+        response_text = disclosure + full_response
         db_context = state.get('db_lookup_results', '')
         log_event(
             'qdrant_context_usage',
@@ -466,7 +486,14 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
             }
     except Exception as e:
         log_event('error', error=f"Heavy LLM Stream Failed: {str(e)}")
-        return {'conversation' : [AIMessage(content='The diagnostic engine experienced a connection timeout. Please try again.')]}
+        if streamed_content:
+            raise
+
+        error_message = "The diagnostic engine experienced a connection timeout. Please try again."
+        if disclosure:
+            stream_token("diagnoser", error_message)
+            error_message = disclosure + error_message
+        return {'conversation': [AIMessage(content=error_message)]}
 
 async def task_generator_node(state: AgentState) -> Dict[str, Any]:
     """Generate structured UI checklist tasks from the latest diagnoser response."""
@@ -603,7 +630,6 @@ def content_to_text(content) ->str:
 
     return str(content)
 
-
 def get_recent_human_messages(state: AgentState, limit: int = 6) -> List[str]:
     """Return up to the last `limit` human message strings in chronological order."""
     msgs = [
@@ -620,10 +646,38 @@ def add_vlm_disclosure(content: Any, state: AgentState) -> str:
 
     model = state.get("vlm_model") or "Gemini"
     usability = state.get("image_usability", "not assessed")
+    disclosure = vlm_disclosure(model, usability)
+    return f"{disclosure}{response_text}"
+
+
+def vlm_disclosure(model: str, usability: str) -> str:
     return (
         f"**Image review:** I also consulted Gemini image analysis ({model}); "
-        f"the image was assessed as {usability}.\n\n{response_text}"
+        f"the image was assessed as {usability}.\n\n"
     )
+
+
+def stream_vlm_disclosure(node: str, state: AgentState) -> str:
+    if state.get("vlm_status") != "used":
+        return ""
+    disclosure = vlm_disclosure(
+        state.get("vlm_model") or "Gemini",
+        state.get("image_usability", "not assessed"),
+    )
+    stream_token(node, disclosure, prelude=True)
+    return disclosure
+
+
+def stream_token(node: str, content: str, prelude: bool = False) -> None:
+    if content:
+        get_stream_writer()(
+            {
+                "type": "token",
+                "node": node,
+                "content": content,
+                "prelude": prelude,
+            }
+        )
 
 
 

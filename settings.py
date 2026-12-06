@@ -34,6 +34,13 @@ class Settings:
     def _load(self) -> None:
         load_dotenv()
 
+        def read_csv_setting(name: str) -> List[str]:
+            return [
+                value.strip()
+                for value in os.getenv(name, "").split(",")
+                if value.strip()
+            ]
+
         # Qdrant configuration
         self.qdrant_cluster_name: str = os.getenv("QDRANT_CLUSTER_NAME", "diag-knowledge-base").strip()
         self.qdrant_url: str = (
@@ -50,14 +57,37 @@ class Settings:
             self.qdrant_collections = [self.qdrant_collection] if self.qdrant_collection else []
 
         # Gemini LLM & dense embedding configuration
+        self.gemini_api_keys: List[str] = read_csv_setting("GEMINI_API_KEYS")
+        if not self.gemini_api_keys:
+            legacy_llm_key = (
+                os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+            ).strip()
+            self.gemini_api_keys = [legacy_llm_key] if legacy_llm_key else []
         self.gemini_api_key: str = (
-            os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        ).strip()
-        self.gemini_vlm_api_key: str = os.getenv("GEMINI_VLM_API_KEY", "").strip()
-        self.gemini_vlm_model: str = os.getenv(
-            "GEMINI_VLM_MODEL", "gemini-4-hydrogen"
-        ).strip()
-        self.gemini_llm_model: str = os.getenv("GEMINI_LLM_MODEL", "gemini-3.1-flash-lite").strip()
+            self.gemini_api_keys[0] if self.gemini_api_keys else ""
+        )
+
+        self.gemini_vlm_api_keys: List[str] = read_csv_setting("GEMINI_VLM_API_KEYS")
+        if not self.gemini_vlm_api_keys:
+            legacy_vlm_key = os.getenv("GEMINI_VLM_API_KEY", "").strip()
+            self.gemini_vlm_api_keys = [legacy_vlm_key] if legacy_vlm_key else []
+        self.gemini_vlm_api_key: str = (
+            self.gemini_vlm_api_keys[0] if self.gemini_vlm_api_keys else ""
+        )
+
+        self.gemini_vlm_models: List[str] = read_csv_setting("GEMINI_VLM_MODELS")
+        if not self.gemini_vlm_models:
+            self.gemini_vlm_models = [
+                os.getenv("GEMINI_VLM_MODEL", "gemini-4-hydrogen").strip()
+            ]
+        self.gemini_vlm_model: str = self.gemini_vlm_models[0]
+
+        self.gemini_llm_models: List[str] = read_csv_setting("GEMINI_LLM_MODELS")
+        if not self.gemini_llm_models:
+            self.gemini_llm_models = [
+                os.getenv("GEMINI_LLM_MODEL", "gemini-3.1-flash-lite").strip()
+            ]
+        self.gemini_llm_model: str = self.gemini_llm_models[0]
         self.gemini_embedding_model: str = os.getenv(
             "GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"
         ).strip()

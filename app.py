@@ -13,6 +13,7 @@ from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from settings import settings
 from qdrant_service import get_qdrant_client
+from logging_config import log_event
 
 
 
@@ -125,13 +126,36 @@ async def run_workflow(
     async def event_generator():
         try:
             streamed_nodes: set[str] = set()
+            stream_preludes: dict[str, str] = {}
             tasks: list = []
 
             async for mode, chunk in workflow.astream(
                 init_state, # type: ignore
                 config,  # type: ignore
-                stream_mode=["messages", "tasks"],
+                stream_mode=["messages", "tasks", "custom"],
             ):
+                if mode == "custom" and isinstance(chunk, dict):
+                    node_name = chunk.get("node")
+                    text = chunk.get("content")
+                    if (
+                        chunk.get("type") == "token"
+                        and node_name in {"diagnoser", "clarifier"}
+                        and isinstance(text, str)
+                        and text
+                    ):
+                        if chunk.get("prelude"):
+                            stream_preludes[node_name] = text
+                        else:
+                            streamed_nodes.add(node_name)
+                        yield (
+                            f"data: {json.dumps({
+                                'type': 'token',
+                                'node': node_name,
+                                'content': text,
+                            })}\n\n"
+                        )
+                    continue
+
                 if mode == "tasks" and isinstance(chunk, dict):
                     node_name = chunk.get("name")
                     if "input" in chunk and node_name in NODE_STATUS_LABELS:
@@ -167,6 +191,9 @@ async def run_workflow(
                             )
                     elif node_name not in streamed_nodes:
                         text = msg.text if hasattr(msg, "text") else str(msg.content or "")
+                        prelude = stream_preludes.get(node_name, "")
+                        if prelude and text.startswith(prelude):
+                            text = text[len(prelude):]
                         if text:
                             yield (
                                 f"data: {json.dumps({
@@ -185,6 +212,19 @@ async def run_workflow(
                     })}\n\n"
                 )
 
+            yield "data: {\"type\":\"done\"}\n\n"
+        except Exception as exc:
+            log_event(
+                "error",
+                source="sse_stream",
+                error_type=type(exc).__name__,
+            )
+            yield (
+                f"data: {json.dumps({
+                    'type': 'error',
+                    'message': 'The response stream was interrupted. Please try again.',
+                })}\n\n"
+            )
             yield "data: {\"type\":\"done\"}\n\n"
         finally:
             if image_path and os.path.exists(image_path):
