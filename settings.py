@@ -112,6 +112,7 @@ class Settings:
         self.roboflow_pc_workspace: str = os.getenv("ROBOFLOW_PC_WORKSPACE", "").strip()
         self.roboflow_pc_workflow_id: str = os.getenv("ROBOFLOW_PC_WORKFLOW_ID", "").strip()
         self.roboflow_pc_model_id: str = os.getenv("ROBOFLOW_PC_MODEL_ID", "").strip()
+        self.roboflow_automotive_model_id: str = os.getenv("ROBOFLOW_AUTOMOTIVE_MODEL_ID", "").strip()
 
         self.logging_enabled: bool = os.getenv("LOGGING_ENABLED", "1").strip().lower() in {"1","true","yes","on"}
 

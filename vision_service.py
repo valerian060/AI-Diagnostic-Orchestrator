@@ -46,6 +46,15 @@ def get_model_config(canonical_domain: str) -> Optional[Dict[str, str]]:
             }
         return None
 
+    if canonical_domain == "automotive":
+    
+            if settings.roboflow_automotive_model_id:
+                return {
+                    "mode": "model",
+                    "model_id": settings.roboflow_automotive_model_id,
+                }
+            return None
+
     return None
 
 
