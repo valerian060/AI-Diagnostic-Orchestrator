@@ -265,9 +265,17 @@ async def clarifier_node(state : AgentState) -> Dict[str,Any]:
     - Latest User Message (PRIMARY FOCUS): "{last_query}"
     - Missing Info: "{rejection_reason}"
     - Image Notes: "{visual_evidence}"
+    - Image Submitted: {state.get('image_present', False)}
+    - YOLO Components from State: {state.get('components_identified', [])}
+    - YOLO Spatial Layout from State: "{state.get('spatial_description', '')}"
 
     RULES:
-    - Ask ONE sharp, direct follow-up question (max 25 words) to resolve the Missing Info.
+    - When an image was submitted, output every YOLO-detected item from state as a one-column Markdown table, using exactly this layout with each row on its own line:
+      | Items YOLO detected |
+      | --- |
+      | <item name> |
+      Repeat the item row for each detected component. Include names only, with no scores, coordinates, dimensions, or other numbers. Do not infer or omit items. If there are no detections, use "| No detections |" as the only data row. Do not put multiple table rows on one line.
+    - Ask ONE sharp, direct follow-up question (max 25 words) to resolve the Missing Info. The table does not count toward the question's word limit.
     - Stay strictly in '{state['domain']}' and prioritize the Latest User Message; if the user drifts elsewhere, redirect back to '{state['domain']}'.
     - No pleasantries, apologies, or filler. Do not offer fixes yet.
     """
@@ -431,16 +439,22 @@ async def diagnoser_node(state : AgentState) -> Dict[str,Any]:
     {state.get('db_lookup_results', 'No relevant information')}
 
     [OUTPUT FORMAT & RULES - KEEP IT TIGHT]
-    1. Keep the whole response under ~90 words. No long essays, multi-phase headers, or conversational prefaces.
+    1. Keep diagnostic prose under ~90 words; a required YOLO table does not count toward this limit. No long essays, multi-phase headers, or conversational prefaces.
     2. Format cleanly as:
+       <when an image was submitted, use the exact one-row-per-line Markdown table layout specified below, listing detected item names only>
        **Likely cause:** <1 concise sentence grounded in the telemetry/KB>
        **Safety:** <1 short line ONLY if there is an electrical, heat, or water-safety risk; omit otherwise>
        **Next:**
        - <2 to 4 tight, 1-line action bullets for the physical parts>
        Complete the checks below so we can narrow this down.
-    3. Prioritize '{state['domain']}' and the Latest User Input above older turns; if the user tries to drift to another domain, redirect back to '{state['domain']}'.
-    4. Domain guidance: for "home_ro", focus on inlet/drain flow, filter/membrane flush, tank pressure, and TDS; for "pc_parts", focus on ESD-safe reseating, power rails, thermals, and POST/LEDs.
-    5. Treat image notes as observations, not proof. Never claim VLM was consulted unless status is "used"; if usability is "unusable", ignore the image and rely on text + KB.
+    3. When an image was submitted, use this exact table layout, placing each row on its own line:
+       | Items YOLO detected |
+       | --- |
+       | <item name> |
+       Repeat the item row for every YOLO-detected item from state. Include names only; do not include scores, coordinates, dimensions, other numbers, or inferred items. If none were detected, use "| No detections |" as the only data row. Never put multiple rows on one line.
+    4. Prioritize '{state['domain']}' and the Latest User Input above older turns; if the user tries to drift to another domain, redirect back to '{state['domain']}'.
+    5. Domain guidance: for "home_ro", focus on inlet/drain flow, filter/membrane flush, tank pressure, and TDS; for "pc_parts", focus on ESD-safe reseating, power rails, thermals, and POST/LEDs.
+    6. Treat image notes as observations, not proof. Never claim VLM was consulted unless status is "used"; if usability is "unusable", ignore the image and rely on text + KB.
     """
     disclosure = ""
     full_response = ""
